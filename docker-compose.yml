@@ -1,0 +1,19 @@
+services:
+  healthcare-ai:
+    build: .
+    container_name: healthcare-ai
+    ports:
+      - "8000:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - DB_PATH=/app/data/healthcare.db
+      - UPLOAD_DIR=/app/uploads
+      - SECRET_KEY=${SECRET_KEY:-change-this-secret}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+    volumes:
+      - ./artifacts/data:/app/data
+      - ./uploads:/app/uploads
+    restart: unless-stopped

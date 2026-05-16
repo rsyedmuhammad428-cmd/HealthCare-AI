@@ -1,11 +1,18 @@
 ---
-title: Healthcare Ai Agent
-emoji: 🏢
-colorFrom: blue
-colorTo: green
+title: Healthcare AI Agent
+emoji: 🏥
+colorFrom: green
+colorTo: blue
 sdk: docker
 pinned: false
-license: mit
 ---
 
-Check out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference
+# Healthcare AI Agent
+
+Docker-based FastAPI healthcare assistant with:
+- Chat assistant (general, research, lifestyle, emergency routing)
+- Medical report upload and OCR parsing
+- Local history and user profiles
+
+The app listens on port `7860` for Hugging Face Spaces Docker runtime.
+
