@@ -7,11 +7,52 @@ from langchain.tools import tool
 WEB_SEARCH_TIMEOUT_SECONDS = float(os.getenv("WEB_SEARCH_TIMEOUT_SECONDS", "3"))
 WEB_SEARCH_ENABLED = os.getenv("WEB_SEARCH_ENABLED", "1").strip().lower() not in {"0", "false", "no"}
 
+import html as html_parser
+
 def web_search(query: str) -> str:
     if not WEB_SEARCH_ENABLED:
         return "Search disabled."
+    
+    # Try DuckDuckGo first with clean parsing
+    try:
+        url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"})
+        with urllib.request.urlopen(req, timeout=WEB_SEARCH_TIMEOUT_SECONDS) as r:
+            html_content = r.read().decode("utf-8")
+        
+        links_and_titles = re.findall(r'<a[^>]*class="[^\"]*result__a[^\"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html_content, flags=re.DOTALL)
+        snippets = re.findall(r'<a[^>]*class="[^\"]*result__snippet[^\"]*"[^>]*>(.*?)</a>', html_content, flags=re.DOTALL)
+        
+        if links_and_titles and snippets:
+            results = []
+            for i in range(min(len(links_and_titles), len(snippets), 4)):
+                raw_url, raw_title = links_and_titles[i]
+                snippet = snippets[i]
+                
+                # Parse actual URL
+                actual_url = raw_url
+                if "uddg=" in raw_url:
+                    url_parsed = urllib.parse.urlparse(raw_url)
+                    query_dict = urllib.parse.parse_qs(url_parsed.query)
+                    if "uddg" in query_dict:
+                        actual_url = query_dict["uddg"][0]
+                elif raw_url.startswith("//"):
+                    actual_url = "https:" + raw_url
+                    
+                title = re.sub(r'<[^>]+>', '', raw_title).strip()
+                title = html_parser.unescape(title)
+                clean_snippet = re.sub(r'<[^>]+>', '', snippet).strip()
+                clean_snippet = html_parser.unescape(clean_snippet)
+                
+                results.append(f"{i+1}. **{title}**\n   - **Link:** {actual_url}\n   - **Snippet:** {clean_snippet}")
+            
+            if results:
+                return "\n\n".join(results)
+    except Exception as e:
+        print(f"DuckDuckGo clean parse failed: {e}")
+        
+    # Fallback to Bing with raw parsing
     sources = [
-        "https://html.duckduckgo.com/html/?q=",
         "https://www.bing.com/search?q="
     ]
     for source in sources:
@@ -19,16 +60,17 @@ def web_search(query: str) -> str:
             url = source + urllib.parse.quote(query)
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=WEB_SEARCH_TIMEOUT_SECONDS) as r:
-                html = r.read().decode("utf-8")
-            html = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL)
-            html = re.sub(r"<script[^>]*>.*?</script>", "", html, flags=re.DOTALL)
-            html = re.sub(r"<[^>]+>", "", html)
-            html = re.sub(r"\s+", " ", html).strip()
-            if len(html) > 100:
-                return html[:3000]
+                html_content = r.read().decode("utf-8")
+            html_content = re.sub(r"<style[^>]*>.*?</style>", "", html_content, flags=re.DOTALL)
+            html_content = re.sub(r"<script[^>]*>.*?</script>", "", html_content, flags=re.DOTALL)
+            html_content = re.sub(r"<[^>]+>", "", html_content)
+            html_content = re.sub(r"\s+", " ", html_content).strip()
+            if len(html_content) > 100:
+                return html_content[:2000]
         except:
             continue
-    return "Search failed."
+            
+    return "Search failed. No internet or search providers available."
 
 @tool
 def search_web(query: str) -> str:

@@ -518,6 +518,15 @@ End with: **⚕️ Always consult a qualified healthcare professional for person
             return state
         
         fallback_msg = get_msg(state)
+        # Web search fallback
+        try:
+            search_results = web_search(fallback_msg)
+            if search_results and "Search failed" not in search_results and "Search disabled" not in search_results:
+                state["response"] = f"⚠️ **AI Connection Error (All models failed)**\n\nI was unable to connect to the AI engine to generate a professional assessment. However, I have performed a live web search for your query:\n\n{search_results}"
+                return state
+        except Exception as se:
+            print(f"Researcher web search fallback failed: {se}")
+        
         state["response"] = f"⚠️ **AI Connection Error**\n\nI understand you are asking a research question, but my connection to the AI engine is currently unavailable (Error: {str(e)[:50]}).\n\nPlease try again in a few moments."
     return state
 
@@ -620,6 +629,17 @@ End with: ⚠️ *If symptoms persist or worsen, please consult a qualified doct
             if report_fallback:
                 state["response"] = report_fallback
                 return state
+            
+            # Web search fallback
+            try:
+                fallback_msg = get_msg(state)
+                search_results = web_search(fallback_msg)
+                if search_results and "Search failed" not in search_results and "Search disabled" not in search_results:
+                    state["response"] = f"⚠️ **AI Connection Error (All models failed)**\n\nI was unable to connect to the AI engine to generate a professional assessment. However, I have performed a live web search for your query:\n\n{search_results}"
+                    return state
+            except Exception as se:
+                print(f"Lifestyle web search fallback failed: {se}")
+            
             # If it's an API error, inform the user clearly
             state["response"] = f"⚠️ **AI Connection Error**\n\nI understand you are asking about lifestyle/fitness, but my connection to the AI engine is currently unavailable (Error: {str(e)[:50]}).\n\nPlease try again in a few moments."
         except:
@@ -700,6 +720,15 @@ End health advice with: ⚕️ *Consult a doctor for personalized medical advice
         if report_fallback:
             state["response"] = report_fallback
         else:
+            # Web search fallback
+            try:
+                fallback_msg = get_msg(state)
+                search_results = web_search(fallback_msg)
+                if search_results and "Search failed" not in search_results and "Search disabled" not in search_results:
+                    state["response"] = f"⚠️ **AI Connection Error (All models failed)**\n\nI was unable to connect to the AI engine to generate a professional assessment. However, I have performed a live web search for your query:\n\n{search_results}"
+                    return state
+            except Exception as se:
+                print(f"General web search fallback failed: {se}")
             state["response"] = f"⚠️ **AI Connection Error**\n\nI understand your request, but my connection to the AI engine is currently unavailable (Error: {str(e)[:50]}).\n\nPlease try again in a few moments."
     return state
 
