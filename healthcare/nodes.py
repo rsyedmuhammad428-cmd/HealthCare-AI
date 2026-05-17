@@ -91,6 +91,8 @@ def get_last_intent(state) -> str:
 
 def detect_intent(message: str, state: dict) -> str:
     msg = message.lower().strip()
+    if msg in {"ml", "about ml", "machine learning", "about machine learning"}:
+        return "research"
     injury_parts = ["foot", "ankle", "leg", "arm", "wrist", "knee", "shoulder", "hand", "finger", "toe", "elbow"]
     injury_terms = ["broken", "fracture", "fractured", "dislocated", "cannot walk", "can't walk", "heavy pain", "severe pain", "fell pain", "fall pain", "swelling"]
     if any(part in msg for part in injury_parts) and any(term in msg for term in injury_terms):
@@ -162,6 +164,10 @@ def extract_paragraph_count(message: str) -> int:
 def build_general_local_response(message: str) -> str:
     msg = (message or "").strip()
     lower = msg.lower()
+    if lower in {"hi", "hello", "hey", "salam", "assalamualaikum"}:
+        return "Hi! What would you like help with right now: fat loss, muscle gain, sleep, or a medical question?"
+    if len(lower) <= 20 and ("about ml" in lower or lower == "ml" or lower == "about machine learning"):
+        return "Do you mean machine learning basics, a learning roadmap, or an ML project plan? Tell me one and I will tailor it."
     if re.search(r"research\s+p\w{2,5}r", lower) or "langchain" in lower or "langgraph" in lower:
         return build_research_local_response(msg, paragraphs=4)
     if any(part in lower for part in ["finger", "foot", "ankle", "wrist", "leg", "arm"]) and any(term in lower for term in ["broken", "fracture", "pain", "swelling"]):
@@ -184,12 +190,7 @@ def build_general_local_response(message: str) -> str:
             "If you tell me your exact goal, I can give a structured plan right now.\n"
             "⚕️ *Consult a doctor for personalized medical advice.*"
         )
-    return (
-        f"I understand your question: **{msg or 'health guidance'}**.\n\n"
-        "I can give a practical answer with steps, risks, and what to do next. "
-        "If you share a little context (age, symptoms duration, current medicines, or goal), I can tailor it better.\n"
-        "⚕️ *Consult a doctor for personalized medical advice.*"
-    )
+    return "Share your exact goal or symptom in one line, and I will give you a practical step-by-step plan."
 
 
 def build_research_local_response(message: str, paragraphs: int = 4) -> str:
@@ -215,8 +216,24 @@ def build_research_local_response(message: str, paragraphs: int = 4) -> str:
 
 
 def build_lifestyle_local_response(message: str) -> str:
-    msg = (message or "").lower()
-    if ("increase" in msg and "kg" in msg) or ("weight gain" in msg) or ("diet plan" in msg):
+    raw = (message or "").strip()
+    msg = raw.lower()
+    if any(x in msg for x in ["lose fat", "loss fat", "fat loss", "weight loss", "lose weight", "cutting"]):
+        return (
+            "**Goal: lose around 3 kg in 1 month (aggressive but possible with consistency).**\n\n"
+            "**Target**: keep a daily deficit of about **500-700 kcal**, protein **1.6-2.2 g/kg body weight**, and strength train 3-4 days/week.\n\n"
+            "**Sample day (high satiety, lower calories)**\n"
+            "1. Breakfast: 2 eggs + 1 whole-wheat roti + plain yogurt + cucumber.\n"
+            "2. Mid-morning: 1 fruit + black coffee/green tea (no sugar).\n"
+            "3. Lunch: grilled chicken/fish or daal + big salad + small rice/1 roti.\n"
+            "4. Snack: roasted chana or Greek yogurt.\n"
+            "5. Dinner: lean protein + cooked vegetables + 1 small carb serving.\n"
+            "6. Late option (if hungry): low-fat milk or cottage cheese.\n\n"
+            "**Rules that matter**: no sugary drinks, 8-10k steps/day, 25-35 g fiber/day, water 2.5-3.5 L/day.\n"
+            "**Track weekly**: morning body weight 4 times/week and waist once/week; if no drop after 10-14 days, reduce 100-150 kcal or add 2k daily steps.\n\n"
+            "⚠️ If you have diabetes, kidney disease, thyroid issues, or take regular medicines, consult a doctor/dietitian before starting."
+        )
+    if ("increase" in msg and "kg" in msg) or ("weight gain" in msg) or ("bulk" in msg) or ("muscle gain" in msg):
         return (
             "**Goal: gain about 2 kg in 1 month (from 65 kg).**\n\n"
             "**Target**: eat roughly 300-500 extra calories/day, protein 1.6-2.0 g/kg body weight, and do progressive strength training 4 days/week.\n\n"
@@ -233,9 +250,11 @@ def build_lifestyle_local_response(message: str) -> str:
             "**Track weekly**: body weight and waist; adjust +150 calories if no gain after 10 days.\n\n"
             "⚠️ If you have diabetes, kidney issues, GI symptoms, or persistent pain, consult a doctor/dietitian before changes."
         )
-    return (
-        "I can build a complete lifestyle plan. Share your goal (fat loss, weight gain, stamina, sleep, or stress), your current routine, and dietary preference (veg/non-veg), then I will provide a weekly plan with meals and workouts."
-    )
+    if len(msg) <= 25 and ("about ml" in msg or msg == "ml"):
+        return "Do you want ML basics, a beginner roadmap, or help on a specific ML project?"
+    if msg in {"hi", "hello", "hey"}:
+        return "Hi! Tell me your goal (fat loss, muscle gain, sleep, or fitness), and I will build a clear plan."
+    return "Tell me your exact goal (fat loss, weight gain, stamina, sleep, or stress), plus veg/non-veg preference, and I will generate a practical weekly plan."
 
 # ════════════════════════════════════════════════════════════════════════════
 # MEMORY SYSTEM
