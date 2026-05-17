@@ -44,6 +44,8 @@ RESEARCH_KEYWORDS = [
     "difference between", "causes of", "symptoms of", "treatment for",
     "diagnosis of", "how to diagnose", "types of", "stages of",
     "effects of", "impact of", "role of", "benefits of research",
+    "analyze", "evaluate", "investigate", "compare", "research paper", "study",
+    "insulin", "hormones", "inflammation", "bacteria", "diversity",
     "ai in healthcare", "artificial intelligence medicine", "machine learning",
     "medical imaging", "telemedicine", "robotic surgery", "drug discovery",
     "clinical trial", "medical research", "academic study", "health technology",
@@ -58,13 +60,14 @@ RESEARCH_KEYWORDS = [
 LIFESTYLE_KEYWORDS = [
     "jog", "jogging", "run", "running", "walk", "walking", "swim", "cycling",
     "exercise", "workout", "gym", "yoga", "fitness", "aerobic", "cardio",
+    "routine", "fasting", "mobility", "stretching", "weight training",
     "can i", "should i", "is it ok", "is it safe", "is it good",
     "how many times", "how long should", "when should i", "best time to",
     "morning routine", "evening routine", "daily routine", "night routine",
     "diet plan", "meal plan", "eating habits", "food for", "nutrition",
     "healthy food", "what to eat", "weight loss", "weight gain", "fat loss",
     "muscle building", "calories", "protein intake", "carbs", "vitamins",
-    "sleep schedule", "sleep quality", "insomnia tips", "better sleep",
+    "sleep", "sleep schedule", "sleep quality", "insomnia tips", "better sleep",
     "stress relief", "anxiety management", "meditation", "mindfulness",
     "energy boost", "feeling tired", "fatigue remedy", "low energy",
     "healthy habits", "lifestyle change", "self care", "wellness tips",
@@ -515,11 +518,7 @@ End with: **⚕️ Always consult a qualified healthcare professional for person
             return state
         
         fallback_msg = get_msg(state)
-        fallback_response = build_research_local_response(
-            fallback_msg,
-            paragraphs=extract_paragraph_count(fallback_msg) or 4,
-        )
-        state["response"] = fallback_response
+        state["response"] = f"⚠️ **AI Connection Error**\n\nI understand you are asking a research question, but my connection to the AI engine is currently unavailable (Error: {str(e)[:50]}).\n\nPlease try again in a few moments."
     return state
 
 
@@ -613,14 +612,18 @@ End with: ⚠️ *If symptoms persist or worsen, please consult a qualified doct
         state["response"] = content
 
     except Exception as e:
+        import traceback
+        print(f"ERROR in lifestyle_node: {e}")
+        traceback.print_exc()
         try:
             report_fallback = build_report_fallback_response(get_msg(state))
             if report_fallback:
                 state["response"] = report_fallback
                 return state
-            state["response"] = build_lifestyle_local_response(get_msg(state))
+            # If it's an API error, inform the user clearly
+            state["response"] = f"⚠️ **AI Connection Error**\n\nI understand you are asking about lifestyle/fitness, but my connection to the AI engine is currently unavailable (Error: {str(e)[:50]}).\n\nPlease try again in a few moments."
         except:
-            state["response"] = build_lifestyle_local_response(get_msg(state))
+            state["response"] = "⚠️ **AI Connection Error**\n\nI understand your request, but I am experiencing temporary connection issues. Please try again shortly."
     return state
 
 
@@ -690,11 +693,14 @@ End health advice with: ⚕️ *Consult a doctor for personalized medical advice
         state["response"] = content
 
     except Exception as e:
+        import traceback
+        print(f"ERROR in general_node: {e}")
+        traceback.print_exc()
         report_fallback = build_report_fallback_response(get_msg(state))
         if report_fallback:
             state["response"] = report_fallback
         else:
-            state["response"] = build_general_local_response(get_msg(state))
+            state["response"] = f"⚠️ **AI Connection Error**\n\nI understand your request, but my connection to the AI engine is currently unavailable (Error: {str(e)[:50]}).\n\nPlease try again in a few moments."
     return state
 
 
