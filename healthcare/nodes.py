@@ -707,7 +707,7 @@ TONE AND QUALITY:
 - Use **bold** for key terms and important points
 - Give advice that actually works for Pakistani lifestyle
 - Connect to conversation history if follow-up question
-- Total length: 250-350 words
+- Total length: 450-700 words for comprehensive, deeply professional, and detailed coverage
 
 End with: ⚠️ *If symptoms persist or worsen, please consult a qualified doctor.*"""
 

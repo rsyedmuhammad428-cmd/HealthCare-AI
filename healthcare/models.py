@@ -10,7 +10,7 @@ GEMINI_KEY  = os.getenv("GOOGLE_API_KEY")
 OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY")
 
 DEFAULT_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "25"))
-DEFAULT_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "700"))
+DEFAULT_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))
 
 
 @lru_cache(maxsize=12)
