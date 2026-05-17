@@ -15,18 +15,18 @@ def get_agent_llm(agent_type: str, temperature: float):
 # KEYWORD LISTS — Carefully separated to prevent wrong routing
 # ════════════════════════════════════════════════════════════════════════════
 
-# ONLY true life-threatening situations → emergency
 EMERGENCY_KEYWORDS = [
     "chest pain", "heart attack", "stroke", "cardiac arrest",
     "cannot breathe", "cant breathe", "not breathing", "stop breathing",
-    "unconscious", "seizure", "severe bleeding", "uncontrolled bleeding",
+    "unconscious", "seizure", "severe bleeding", "uncontrolled bleeding", "bleeding",
     "overdose", "poisoning", "feel like dying", "collapsed on floor",
     "fainted suddenly", "severe allergic reaction", "anaphylaxis",
-    "choking on food", "someone choking", "paralyzed suddenly",
+    "choking on food", "someone choking", "choking", "paralyzed suddenly",
     "call ambulance", "need ambulance", "emergency help",
     "severe chest tightness", "crushing chest pain",
     "broken bone", "bone fracture", "fracture", "foot broken",
-    "ankle broken", "cannot move leg", "cannot bear weight", "severe foot pain"
+    "ankle broken", "cannot move leg", "cannot bear weight", "severe foot pain",
+    "accident", "crash", "wreck"
 ]
 
 # Exercise and fitness words — must NEVER go to emergency
@@ -393,6 +393,126 @@ def build_report_fallback_response(message: str) -> str:
     return "\n\n".join(lines)
 
 
+def get_local_emergency_fallback(msg: str) -> str:
+    m = msg.lower()
+    
+    # 1. Bleeding / Wound
+    if any(w in m for w in ["bleed", "blood", "wound", "cut", "gash", "hemorrhage"]):
+        return (
+            "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+            "### **Critical First-Aid Steps for Severe Bleeding:**\n"
+            "• **Apply Direct Pressure:** Press firmly on the wound with a clean cloth, sterile bandage, or your gloved hand until bleeding stops.\n"
+            "• **Elevate the Wound:** If possible, raise the injured limb above the level of the heart to slow down the blood flow.\n"
+            "• **Keep Pressure Constant:** Do NOT lift the cloth to check if it has stopped bleeding. If blood seeps through, add more cloth on top and keep pressing.\n"
+            "• **Do NOT Remove Embedded Objects:** If an object is stuck in the wound, do not pull it out. Apply pressure around the object to stabilize it in place.\n"
+            "• **Stay Calm and Lie Down:** Keep the person warm, lying flat, and calm to prevent shock.\n\n"
+            "⚠️ *This AI guidance is for immediate first aid only. Please call emergency services immediately.*"
+        )
+        
+    # 2. Fracture / Broken Bone
+    if any(w in m for w in ["broken", "fracture", "bone", "sprain", "dislocation"]):
+        return (
+            "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+            "### **Critical First-Aid Steps for a Suspected Broken Bone:**\n"
+            "• **Immobilize the Limb:** Keep the injured area completely still. Do NOT try to realign the bone or push a bone back in.\n"
+            "• **Apply Cold Pack:** Apply an ice pack wrapped in a towel or clean cloth to the area to reduce swelling and pain. Do not apply ice directly to the skin.\n"
+            "• **Treat Open Fractures Carefully:** If the bone has pierced the skin, cover it gently with a sterile bandage. Do NOT attempt to push it back or wash it out. Apply pressure around the wound to stop bleeding.\n"
+            "• **Do Not Bear Weight:** Do not allow the person to walk on an injured leg, foot, or ankle.\n"
+            "• **Prevent Shock:** Have the person lie flat, keep them warm, and elevate their uninjured legs slightly if they feel faint.\n\n"
+            "⚠️ *This AI guidance is for immediate first aid only. Please call emergency services immediately.*"
+        )
+        
+    # 3. Bike / Car Accident / Trauma
+    if any(w in m for w in ["accident", "crash", "wreck", "hit by", "motorcycle", "bike"]):
+        return (
+            "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+            "### **Critical First-Aid Steps for a Vehicle/Bike Accident:**\n"
+            "• **Do NOT Move the Injured Person:** Moving someone with a potential neck or spine injury can cause permanent paralysis. Only move them if they are in immediate danger (e.g., from fire or rising water).\n"
+            "• **Check Breathing and Pulse:** If they are unconscious and not breathing, begin CPR immediately (if trained).\n"
+            "• **Control Severe Bleeding:** Apply direct, firm pressure to any actively bleeding wounds with a clean cloth.\n"
+            "• **Support the Head and Neck:** If you must help them, try to keep their head, neck, and back aligned and completely still.\n"
+            "• **Keep Warm:** Cover them with a jacket or blanket to prevent hypothermia and shock.\n\n"
+            "⚠️ *This AI guidance is for immediate first aid only. Please call emergency services immediately.*"
+        )
+
+    # 4. Choking
+    if any(w in m for w in ["chok", "cannot breathe", "cant breathe", "blocked airway"]):
+        return (
+            "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+            "### **Critical First-Aid Steps for Choking:**\n"
+            "• **If Coughing:** Encourage them to keep coughing forcefully. Do NOT slap them on the back if they are coughing, as it may lodge the object deeper.\n"
+            "• **If Cannot Breathe or Speak:** Perform the **Heimlich Maneuver**:\n"
+            "  1. Stand behind the person, wrap your arms around their waist.\n"
+            "  2. Make a fist with one hand and place the thumb-side slightly above their belly button.\n"
+            "  3. Grasp your fist with your other hand and press into their abdomen with quick, upward thrusts.\n"
+            "  4. Repeat until the object is expelled or they lose consciousness.\n"
+            "• **If Unconscious:** Lower them to the floor, call 911 immediately, and begin CPR. Check the mouth for the object before giving breaths.\n\n"
+            "⚠️ *This AI guidance is for immediate first aid only. Please call emergency services immediately.*"
+        )
+
+    # 5. Stroke
+    if any(w in m for w in ["stroke", "slur", "numb", "droop", "paralyz", "cannot move"]):
+        return (
+            "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+            "### **Critical First-Aid Steps for a Suspected Stroke (F.A.S.T.):**\n"
+            "• **F - Face Drooping:** Ask the person to smile. Does one side of the face droop?\n"
+            "• **A - Arm Weakness:** Ask them to raise both arms. Does one arm drift downward?\n"
+            "• **S - Speech Difficulty:** Ask them to repeat a simple sentence. Is their speech slurred or strange?\n"
+            "• **T - Time to Call 911:** If they show any of these signs, call 911 immediately! Note the exact time symptoms first started.\n"
+            "• **Do NOT Give Food, Water, or Aspirin:** A stroke can impair swallowing and could be caused by bleeding in the brain. Giving aspirin could make it worse.\n"
+            "• **Keep them Comfortable:** Lay the person down on their side (recovery position) if they are unconscious or vomiting, ensuring their airway is clear.\n\n"
+            "⚠️ *This AI guidance is for immediate first aid only. Please call emergency services immediately.*"
+        )
+
+    # 6. Heart Attack / Chest Pain
+    if any(w in m for w in ["chest pain", "heart attack", "chest tightness", "crushing pain"]):
+        return (
+            "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+            "### **Critical First-Aid Steps for a Suspected Heart Attack:**\n"
+            "• **Sit and Rest:** Have the person sit down, stay calm, and rest. Do not let them walk or exert themselves.\n"
+            "• **Chew Aspirin:** Have the person chew and swallow a full aspirin (325mg) or 2-4 baby aspirins if they have no allergy or contraindications.\n"
+            "• **Monitor Closely:** Be prepared to start CPR immediately if the person becomes unconscious and stops breathing.\n"
+            "• **Do NOT Drive:** Wait for the ambulance to arrive. Paramedics can begin lifesaving treatment immediately upon arrival.\n\n"
+            "⚠️ *This AI guidance is for immediate first aid only. Please call emergency services immediately.*"
+        )
+
+    # 7. General Fallback
+    return (
+        "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
+        "### **Critical First-Aid Steps While Waiting for Emergency Services:**\n"
+        "• **Assess the Situation:** Ensure the area is safe for you and the victim before helping.\n"
+        "• **Stay Calm and Reassure:** Help the person sit or lie down safely in a comfortable position.\n"
+        "• **Loosen Clothing:** Loosen any tight clothing around the neck, chest, or waist.\n"
+        "• **Do NOT Give Food or Water:** The patient may need surgery or lose consciousness; giving food/water poses a choking risk.\n"
+        "• **Prepare for Paramedics:** Unlock your front door, turn on outside lights, and if someone is with you, have them wait outside to guide the ambulance.\n"
+        "• **Perform CPR If Needed:** If they lose consciousness and stop breathing, begin hands-only CPR immediately.\n\n"
+        "⚠️ *This AI guidance is for immediate first-aid only. Please call for professional help immediately.*"
+    )
+
+def generate_emergency_guidance(msg: str) -> str:
+    system_prompt = (
+        "You are an Emergency Medical Triage Assistant. The user is experiencing a life-threatening emergency. "
+        "Provide extremely clear, direct, and medically precise first-aid steps in a bulleted list for their specific situation. "
+        "Do NOT use conversational filler. Be brief, authoritative, and clear. "
+        "Start immediately with '🚨 **EMERGENCY — Call 911 (or your local emergency services) Immediately!**' "
+        "Follow with '### **Critical First-Aid Steps for [SITUATION]:**' (where [SITUATION] is replaced with their specific issue like Bleeding, Fractured Hand, Bike Accident, etc.) and then bullet points. "
+        "End with: '⚠️ *Disclaimer: This AI advice is for immediate first-aid guidance only and cannot replace professional emergency medical services. Please call 911 immediately.*'"
+    )
+    try:
+        from langchain_core.messages import SystemMessage, HumanMessage
+        messages = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=msg)
+        ]
+        response = get_agent_llm("triage", 0.3).invoke(messages)
+        content = response.content if hasattr(response, "content") else str(response)
+        if content and len(content) > 50:
+            return content
+    except Exception as e:
+        print(f"Emergency LLM generation failed: {e}")
+    
+    return get_local_emergency_fallback(msg)
+
 # ════════════════════════════════════════════════════════════════════════════
 # TRIAGE NODE
 # ════════════════════════════════════════════════════════════════════════════
@@ -403,21 +523,7 @@ def triage_node(state):
     state["last_intent"] = intent
 
     if intent == "emergency":
-        r = (
-            "🚨 **EMERGENCY — Call 911 Immediately!**\n\n"
-            "**While waiting for emergency services:**\n"
-            "• Stay calm and help the person sit or lie down safely\n"
-            "• Loosen any tight clothing around neck or chest\n"
-            "• Do NOT give food or water\n"
-            "• Begin CPR if person is unconscious and not breathing\n"
-            "• Stay on the line with the emergency operator\n"
-            "• Unlock the front door for paramedics\n\n"
-            "**For chest pain specifically:**\n"
-            "• Chew one aspirin (300mg) if available and not allergic\n"
-            "• Do not drive to hospital — wait for ambulance\n\n"
-            "⚠️ *This AI cannot replace emergency medical services. "
-            "Please call for help immediately.*"
-        )
+        r = generate_emergency_guidance(msg)
         state["messages"].append(AIMessage(content=r))
         state["response"] = r
     return state
