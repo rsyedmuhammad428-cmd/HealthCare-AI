@@ -5,7 +5,7 @@ from healthcare.report_parser import extract_vitals, analyze_report_health
 import json
 import os, re
 
-ENABLE_CONTEXT_WEB_SEARCH = os.getenv("ENABLE_CONTEXT_WEB_SEARCH", "0").strip().lower() in {"1", "true", "yes"}
+ENABLE_CONTEXT_WEB_SEARCH = os.getenv("ENABLE_CONTEXT_WEB_SEARCH", "1").strip().lower() in {"1", "true", "yes"}
 
 def get_agent_llm(agent_type: str, temperature: float):
     """Create the agent LLM lazily so module imports stay lightweight."""
@@ -18,15 +18,34 @@ def get_agent_llm(agent_type: str, temperature: float):
 EMERGENCY_KEYWORDS = [
     "chest pain", "heart attack", "stroke", "cardiac arrest",
     "cannot breathe", "cant breathe", "not breathing", "stop breathing",
-    "unconscious", "seizure", "severe bleeding", "uncontrolled bleeding", "bleeding",
+    "unconscious", "seizure", "severe bleeding", "uncontrolled bleeding",
+    "bleeding", "blooding", "bloody", "hemorrhage", "haemorrhage",
     "overdose", "poisoning", "feel like dying", "collapsed on floor",
     "fainted suddenly", "severe allergic reaction", "anaphylaxis",
     "choking on food", "someone choking", "choking", "paralyzed suddenly",
-    "call ambulance", "need ambulance", "emergency help",
+    "call ambulance", "need ambulance", "emergency help", "call 911", "call 112",
     "severe chest tightness", "crushing chest pain",
     "broken bone", "bone fracture", "fracture", "foot broken",
     "ankle broken", "cannot move leg", "cannot bear weight", "severe foot pain",
-    "accident", "crash", "wreck"
+    "accident", "crash", "wreck", "fell from", "fall from", "falling from",
+    "fell off", "fall off", "falling off", "fell on the roof", "falling on the roof",
+]
+
+INJURY_BODY_PARTS = [
+    "foot", "ankle", "leg", "arm", "wrist", "knee", "shoulder", "hand",
+    "finger", "toe", "elbow", "head", "neck", "back", "hip", "thigh", "calf",
+]
+
+INJURY_TERMS = [
+    "broken", "fracture", "fractured", "dislocated", "cannot walk", "can't walk",
+    "heavy pain", "severe pain", "fell pain", "fall pain", "swelling",
+    "bleed", "bleeding", "blooding", "bloody", "blood", "wound", "cut", "gash",
+    "hurt", "injured", "injury", "trauma",
+]
+
+FALL_CONTEXT = [
+    "roof", "height", "stairs", "ladder", "building", "balcony", "window",
+    "floor", "cliff", "bridge",
 ]
 
 # Exercise and fitness words — must NEVER go to emergency
@@ -92,14 +111,46 @@ def is_followup(message: str) -> bool:
 def get_last_intent(state) -> str:
     return state.get("last_intent", "general")
 
+def is_emergency_message(message: str) -> bool:
+    """Emergency has highest priority — catch typos and trauma phrasing."""
+    msg = message.lower().strip()
+    if not msg:
+        return False
+
+    # Direct keyword hits (includes common typos like "blooding")
+    if any(kw in msg for kw in EMERGENCY_KEYWORDS):
+        return True
+
+    # Any bleed/blood stem → emergency (covers blooding, bleeding, bloody…)
+    if re.search(r"\b(bleed\w*|blood\w*|hemorrhag\w*|haemorrhag\w*)\b", msg):
+        return True
+
+    # Fall / trauma from height or with injury context
+    has_fall = bool(re.search(r"\b(fell|fall|falling|fallen)\b", msg))
+    if has_fall and (
+        any(x in msg for x in FALL_CONTEXT)
+        or any(p in msg for p in INJURY_BODY_PARTS)
+        or any(t in msg for t in INJURY_TERMS)
+        or any(h in msg for h in ["what i do", "what should i", "what do i do", "help me", "urgent"])
+    ):
+        return True
+
+    # Body part + injury term (broken leg, severe foot pain, etc.)
+    if any(part in msg for part in INJURY_BODY_PARTS) and any(term in msg for term in INJURY_TERMS):
+        return True
+
+    return False
+
+
 def detect_intent(message: str, state: dict) -> str:
     msg = message.lower().strip()
+
+    # ── Rule 0: Emergency ALWAYS first (never lose to General) ───
+    if is_emergency_message(msg):
+        return "emergency"
+
     if msg in {"ml", "about ml", "machine learning", "about machine learning"}:
         return "research"
-    injury_parts = ["foot", "ankle", "leg", "arm", "wrist", "knee", "shoulder", "hand", "finger", "toe", "elbow"]
-    injury_terms = ["broken", "fracture", "fractured", "dislocated", "cannot walk", "can't walk", "heavy pain", "severe pain", "fell pain", "fall pain", "swelling"]
-    if any(part in msg for part in injury_parts) and any(term in msg for term in injury_terms):
-        return "emergency"
     if any(kw in msg for kw in ["research paper", "literature review", "write a research", "write paper", "langchain", "langgraph"]):
         return "research"
     # Typo-tolerant match for "research paper" variants like "research peper"
@@ -108,28 +159,23 @@ def detect_intent(message: str, state: dict) -> str:
     if any(kw in msg for kw in ["diet plan", "meal plan", "weight gain plan", "weight loss plan"]):
         return "lifestyle"
 
-    # ── Rule 1: Exercise questions ALWAYS go to lifestyle ────────
-    # This fixes "can I jog..." going to emergency
+    # ── Rule 1: Exercise questions go to lifestyle (after emergency) ─
+    # This fixes "can I jog..." going to emergency via "run/running"
     for word in EXERCISE_SAFE_WORDS:
         if word in msg:
             return "lifestyle"
 
-    # ── Rule 2: Emergency only for TRUE life-threatening phrases ─
-    for kw in EMERGENCY_KEYWORDS:
-        if kw in msg:
-            return "emergency"
-
-    # ── Rule 3: Paragraph request → research ────────────────────
+    # ── Rule 2: Paragraph / explain / study → research ───────────
     if re.search(r'\d+\s*paragraph', msg) or "write.*paragraph" in msg:
         return "research"
 
-    # ── Rule 4: Follow-up keeps previous intent ──────────────────
+    # ── Rule 3: Follow-up keeps previous intent ──────────────────
     if is_followup(message):
         prev = get_last_intent(state)
         if prev and prev != "general":
             return prev
 
-    # ── Rule 5: Score-based detection ────────────────────────────
+    # ── Rule 4: Score-based detection ────────────────────────────
     r = sum(1 for kw in RESEARCH_KEYWORDS  if kw in msg)
     l = sum(1 for kw in LIFESTYLE_KEYWORDS if kw in msg)
 
@@ -398,11 +444,18 @@ def build_report_fallback_response(message: str) -> str:
 def get_local_emergency_fallback(msg: str) -> str:
     m = msg.lower()
     
-    # 1. Bleeding / Wound
-    if any(w in m for w in ["bleed", "blood", "wound", "cut", "gash", "hemorrhage"]):
+    # 1. Bleeding / Wound / Fall with bleeding
+    if any(w in m for w in ["bleed", "blood", "wound", "cut", "gash", "hemorrhage", "blooding"]):
+        roof_note = ""
+        if any(w in m for w in ["roof", "height", "ladder", "stairs", "fall", "fell", "falling"]):
+            roof_note = (
+                "• **If You Are Still On a Roof/Height:** Call emergency services first. Do NOT try to climb down alone while bleeding heavily. "
+                "Stay as still and stable as possible until help arrives, unless the structure is unsafe.\n"
+            )
         return (
             "🚨 **EMERGENCY — Call 911 (or local emergency) Immediately!**\n\n"
             "### **Critical First-Aid Steps for Severe Bleeding:**\n"
+            f"{roof_note}"
             "• **Apply Direct Pressure:** Press firmly on the wound with a clean cloth, sterile bandage, or your gloved hand until bleeding stops.\n"
             "• **Elevate the Wound:** If possible, raise the injured limb above the level of the heart to slow down the blood flow.\n"
             "• **Keep Pressure Constant:** Do NOT lift the cloth to check if it has stopped bleeding. If blood seeps through, add more cloth on top and keep pressing.\n"
@@ -550,12 +603,19 @@ def researcher_node(state):
 
         search1 = ""
         search2 = ""
+        wiki = ""
+        # Research agent always gathers live web context (Wikipedia + web).
+        try:
+            from healthcare.tools import wikipedia_search
+            wiki = wikipedia_search(msg)
+        except Exception as e:
+            print(f"Wikipedia search failed: {e}")
         if ENABLE_CONTEXT_WEB_SEARCH:
             try:
-                search1 = web_search(f"{msg} medical research 2025")
-                search2 = web_search(f"{msg} healthcare evidence based")
-            except Exception:
-                pass
+                search1 = web_search(f"{msg} site:en.wikipedia.org OR medical research evidence")
+                search2 = web_search(f"{msg} Mayo Clinic OR NIH OR CDC")
+            except Exception as e:
+                print(f"Research web search failed: {e}")
 
         system_prompt = f"""You are HealthCare AI Research Assistant — an educational helper that explains healthcare and AI topics clearly. You are NOT a real doctor, researcher, journal, or publishing institution.
 
@@ -563,9 +623,10 @@ def researcher_node(state):
 {memory}
 ----------------------------
 
-RETRIEVED MEDICAL INFORMATION (if available):
-Source 1: {search1[:1500]}
-Source 2: {search2[:800]}
+LIVE WEB CONTEXT (use these facts; do not invent sources):
+Wikipedia: {wiki[:1800]}
+Web Source 1: {search1[:1200]}
+Web Source 2: {search2[:800]}
 ----------------------------
 
 CRITICAL ANTI-HALLUCINATION RULES (never break these):

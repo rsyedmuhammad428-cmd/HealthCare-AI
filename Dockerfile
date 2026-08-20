@@ -26,6 +26,9 @@ ENV DB_PATH=/app/data/healthcare.db
 ENV UPLOAD_DIR=/app/uploads
 # Groq retired llama-3.3-70b-versatile on 2026-08-16; keep a live default in-image.
 ENV GROQ_MODEL=openai/gpt-oss-20b
+ENV ENABLE_CONTEXT_WEB_SEARCH=1
+ENV WEB_SEARCH_ENABLED=1
+ENV WEB_SEARCH_TIMEOUT_SECONDS=8
 
 RUN mkdir -p /app/data /app/uploads
 

@@ -1,13 +1,67 @@
 import os
 import re
+import json
 import urllib.request
 import urllib.parse
 from langchain.tools import tool
 
-WEB_SEARCH_TIMEOUT_SECONDS = float(os.getenv("WEB_SEARCH_TIMEOUT_SECONDS", "3"))
+WEB_SEARCH_TIMEOUT_SECONDS = float(os.getenv("WEB_SEARCH_TIMEOUT_SECONDS", "8"))
 WEB_SEARCH_ENABLED = os.getenv("WEB_SEARCH_ENABLED", "1").strip().lower() not in {"0", "false", "no"}
 
 import html as html_parser
+
+
+def wikipedia_search(query: str) -> str:
+    """Fetch a short Wikipedia summary for research grounding."""
+    if not WEB_SEARCH_ENABLED:
+        return "Search disabled."
+    try:
+        # Prefer a concise topic from the user question
+        topic = re.sub(r"(write|research|paper|about|explain|tell me|what is|what are)", " ", query, flags=re.I)
+        topic = re.sub(r"\s+", " ", topic).strip()[:120] or query[:120]
+        summary_url = (
+            "https://en.wikipedia.org/api/rest_v1/page/summary/"
+            + urllib.parse.quote(topic.replace(" ", "_"))
+        )
+        req = urllib.request.Request(
+            summary_url,
+            headers={"User-Agent": "HealthCareAI/1.0 (educational; contact: local)"},
+        )
+        with urllib.request.urlopen(req, timeout=WEB_SEARCH_TIMEOUT_SECONDS) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        title = data.get("title") or topic
+        extract = data.get("extract") or ""
+        page_url = (data.get("content_urls") or {}).get("desktop", {}).get("page") or ""
+        if extract:
+            return f"**{title}**\n{extract[:1200]}\nSource: {page_url}"
+    except Exception as e:
+        print(f"Wikipedia summary failed: {e}")
+
+    # Fallback: OpenSearch API
+    try:
+        open_url = (
+            "https://en.wikipedia.org/w/api.php?action=opensearch&limit=3&namespace=0&format=json&search="
+            + urllib.parse.quote(query[:120])
+        )
+        req = urllib.request.Request(
+            open_url,
+            headers={"User-Agent": "HealthCareAI/1.0 (educational; contact: local)"},
+        )
+        with urllib.request.urlopen(req, timeout=WEB_SEARCH_TIMEOUT_SECONDS) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        titles = data[1] if len(data) > 1 else []
+        descs = data[2] if len(data) > 2 else []
+        links = data[3] if len(data) > 3 else []
+        rows = []
+        for i in range(min(len(titles), 3)):
+            desc = descs[i] if i < len(descs) else ""
+            link = links[i] if i < len(links) else ""
+            rows.append(f"{i+1}. **{titles[i]}** — {desc}\n   Link: {link}")
+        return "\n".join(rows) if rows else "No Wikipedia results."
+    except Exception as e:
+        print(f"Wikipedia opensearch failed: {e}")
+        return "Wikipedia search failed."
+
 
 def web_search(query: str) -> str:
     if not WEB_SEARCH_ENABLED:
@@ -80,7 +134,7 @@ def search_web(query: str) -> str:
 @tool
 def fetch_website(url: str) -> str:
     """Fetch content from trusted medical websites like WHO CDC NIH."""
-    trusted = ["who.int","cdc.gov","nih.gov","pubmed.ncbi.nlm.nih.gov","mayoclinic.org","webmd.com"]
+    trusted = ["who.int","cdc.gov","nih.gov","pubmed.ncbi.nlm.nih.gov","mayoclinic.org","webmd.com","wikipedia.org","en.wikipedia.org"]
     if not any(site in url for site in trusted):
         return "Only trusted medical websites allowed."
     try:
