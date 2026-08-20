@@ -9,22 +9,45 @@ GROQ_KEY    = os.getenv("GROQ_API_KEY")
 GEMINI_KEY  = os.getenv("GOOGLE_API_KEY")
 OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY")
 
-# Groq removed the Llama 3.x models from free/developer-tier access on
-# 2026-08-16. Keep this configurable so deployments can select a model their
-# Groq project is permitted to use without changing application code.
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+# Groq shut down Llama 3.x on free/developer tier on 2026-08-16.
+# See: https://console.groq.com/docs/deprecations
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEPRECATED_GROQ_MODELS = {
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+    "llama-3.1-70b-versatile": "openai/gpt-oss-120b",
+    "llama3-70b-8192": "openai/gpt-oss-120b",
+    "llama3-8b-8192": "openai/gpt-oss-20b",
+    "qwen/qwen3-32b": "openai/gpt-oss-120b",
+    "meta-llama/llama-4-scout-17b-16e-instruct": "openai/gpt-oss-120b",
+}
+
+
+def _resolve_groq_model(model_id: str | None) -> str:
+    """Pick a live Groq model, remapping retired IDs from env/secrets."""
+    requested = (model_id or DEFAULT_GROQ_MODEL).strip()
+    if not requested:
+        requested = DEFAULT_GROQ_MODEL
+    replacement = DEPRECATED_GROQ_MODELS.get(requested)
+    if replacement:
+        print(f"Groq model '{requested}' is retired; using '{replacement}' instead.")
+        return replacement
+    return requested
+
+
+GROQ_MODEL = _resolve_groq_model(os.getenv("GROQ_MODEL"))
 
 DEFAULT_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "25"))
 DEFAULT_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))
 
 
 @lru_cache(maxsize=12)
-def _cached_llm(provider: str, agent_type: str, temperature: float):
+def _cached_llm(provider: str, agent_type: str, temperature: float, model_name: str = ""):
     """Create and cache model clients to avoid rebuilding them every request."""
     if provider == "groq":
         from langchain_groq import ChatGroq
         return ChatGroq(
-            model=GROQ_MODEL,
+            model=model_name or GROQ_MODEL,
             temperature=temperature,
             api_key=GROQ_KEY,
             max_retries=1,
@@ -77,7 +100,7 @@ def get_llm(temperature=0.7, agent_type="general"):
     # Try Groq first (fastest and free)
     if GROQ_KEY:
         try:
-            llm = _cached_llm("groq", agent_type, temperature)
+            llm = _cached_llm("groq", agent_type, temperature, GROQ_MODEL)
             print(f"Using Groq ({GROQ_MODEL}) | Agent: {agent_type} | Temp: {temperature}")
             return llm
         except Exception as e:
@@ -87,7 +110,7 @@ def get_llm(temperature=0.7, agent_type="general"):
     # Try Gemini second
     if GEMINI_KEY:
         try:
-            llm = _cached_llm("gemini", agent_type, temperature)
+            llm = _cached_llm("gemini", agent_type, temperature, "")
             print(f"Using Gemini | Agent: {agent_type} | Temp: {temperature}")
             return llm
         except Exception as e:
@@ -97,7 +120,7 @@ def get_llm(temperature=0.7, agent_type="general"):
     # Try OpenRouter last
     if OPENROUTER_KEY:
         try:
-            llm = _cached_llm("openrouter", agent_type, temperature)
+            llm = _cached_llm("openrouter", agent_type, temperature, "")
             print(f"Using OpenRouter | Agent: {agent_type} | Temp: {temperature}")
             return llm
         except Exception as e:
