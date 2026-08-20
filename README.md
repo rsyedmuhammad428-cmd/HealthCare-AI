@@ -60,6 +60,7 @@ Configure these in your `.env`:
 
 - `SECRET_KEY`
 - `GROQ_API_KEY`
+- `GROQ_MODEL` (optional; defaults to `openai/gpt-oss-20b`)
 - `GOOGLE_API_KEY`
 - `OPENROUTER_API_KEY`
 - `HOST` (default `0.0.0.0`)

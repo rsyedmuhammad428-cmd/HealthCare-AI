@@ -9,6 +9,11 @@ GROQ_KEY    = os.getenv("GROQ_API_KEY")
 GEMINI_KEY  = os.getenv("GOOGLE_API_KEY")
 OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY")
 
+# Groq removed the Llama 3.x models from free/developer-tier access on
+# 2026-08-16. Keep this configurable so deployments can select a model their
+# Groq project is permitted to use without changing application code.
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+
 DEFAULT_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "25"))
 DEFAULT_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4096"))
 
@@ -19,7 +24,7 @@ def _cached_llm(provider: str, agent_type: str, temperature: float):
     if provider == "groq":
         from langchain_groq import ChatGroq
         return ChatGroq(
-            model="llama-3.3-70b-versatile",
+            model=GROQ_MODEL,
             temperature=temperature,
             api_key=GROQ_KEY,
             max_retries=1,
@@ -73,7 +78,7 @@ def get_llm(temperature=0.7, agent_type="general"):
     if GROQ_KEY:
         try:
             llm = _cached_llm("groq", agent_type, temperature)
-            print(f"Using Groq | Agent: {agent_type} | Temp: {temperature}")
+            print(f"Using Groq ({GROQ_MODEL}) | Agent: {agent_type} | Temp: {temperature}")
             return llm
         except Exception as e:
             print(f"Groq failed: {str(e)[:50]}")

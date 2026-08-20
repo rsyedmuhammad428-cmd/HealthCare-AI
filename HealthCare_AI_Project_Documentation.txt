@@ -60,7 +60,8 @@ SECTION 3: API KEYS USED
 ┌───────────────────┬─────────────────────────────────────────────────────────┐
 │ API               │ Details                                                 │
 ├───────────────────┼─────────────────────────────────────────────────────────┤
-│ GROQ_API_KEY      │ Primary LLM - llama-3.3-70b-versatile                  │
+│ GROQ_API_KEY      │ Primary LLM - configurable via GROQ_MODEL              │
+│ GROQ_MODEL        │ Default: openai/gpt-oss-20b                            │
 │                   │ Website: https://console.groq.com                       │
 │                   │ Free tier: 14,400 requests/day                          │
 │                   │ Speed: Very fast (fastest free LLM)                     │
@@ -192,11 +193,10 @@ What is Groq?
 Groq is a cloud AI service that runs Large Language Models (LLMs)
 at extremely high speed using custom hardware called LPUs.
 
-Model Used: llama-3.3-70b-versatile
-- Made by Meta (Facebook)
-- 70 billion parameters
-- Excellent at following instructions
-- Best free model for conversations
+Default Model: openai/gpt-oss-20b
+- Configurable through the GROQ_MODEL environment variable
+- Selected from models available to the deployed Groq project
+- Replaces Groq's retired Llama 3.x developer-tier models
 
 Why Groq?
 - Fastest free LLM available
@@ -206,7 +206,7 @@ Why Groq?
 
 How it is used in this project:
 from langchain_groq import ChatGroq
-llm = ChatGroq(model="llama-3.3-70b-versatile", api_key=GROQ_KEY)
+llm = ChatGroq(model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"), api_key=GROQ_KEY)
 response = llm.invoke([SystemMessage(...), HumanMessage(...)])
 
 
