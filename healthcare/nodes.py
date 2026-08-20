@@ -200,7 +200,9 @@ def build_research_local_response(message: str, paragraphs: int = 4) -> str:
     topic = (message or "the requested topic").strip()
     p = max(3, min(paragraphs, 8))
     lines = [
-        f"**Research Overview: {topic}**",
+        f"**Educational Research Overview (AI-generated draft, not a published paper): {topic}**",
+        "",
+        "_No author, institution, journal, or DOI is claimed — this is an assistant outline only._",
         "",
         "This topic is important because modern healthcare systems increasingly depend on reliable AI pipelines, high-quality data handling, and explainable outputs that clinicians can trust. A good research framing should define the problem scope, identify the affected users (patients, providers, administrators), and explain why current approaches are insufficient in terms of accuracy, latency, cost, or interpretability.",
         "",
@@ -210,7 +212,7 @@ def build_research_local_response(message: str, paragraphs: int = 4) -> str:
         "",
         "Future work should include prospective evaluation, domain adaptation, and human-in-the-loop validation with clinicians. Deployment recommendations should cover privacy controls, observability dashboards, fallback strategies, and incident response workflows. A practical conclusion should state where the framework is ready for production and where manual review remains mandatory.",
         "",
-        "**Suggested paper structure**: Abstract, Introduction, Related Work, Methodology, Experiments, Results, Discussion, Limitations, Future Work, Conclusion, References."
+        "**Suggested paper structure**: Abstract, Introduction, Related Work, Methodology, Experiments, Results, Discussion, Limitations, Future Work, Conclusion, References (use only real sources you can verify)."
     ]
     if p <= 4:
         return "\n".join(lines)
@@ -555,7 +557,7 @@ def researcher_node(state):
             except Exception:
                 pass
 
-        system_prompt = f"""You are Dr. Ahmad — a Senior Medical Research Specialist and healthcare AI expert with 20+ years of clinical and research experience. You write at the level of top medical journals and health platforms like WebMD, Mayo Clinic, and Harvard Health.
+        system_prompt = f"""You are HealthCare AI Research Assistant — an educational helper that explains healthcare and AI topics clearly. You are NOT a real doctor, researcher, journal, or publishing institution.
 
 --- CONVERSATION HISTORY ---
 {memory}
@@ -565,6 +567,14 @@ RETRIEVED MEDICAL INFORMATION (if available):
 Source 1: {search1[:1500]}
 Source 2: {search2[:800]}
 ----------------------------
+
+CRITICAL ANTI-HALLUCINATION RULES (never break these):
+- NEVER invent authors, degrees, job titles, institutions, universities, hospitals, journals, DOIs, PubMed IDs, URLs, publication dates, or citation lists.
+- NEVER sign answers as "Dr. Ahmad", "Senior Medical Research Specialist", or any fake personal identity.
+- NEVER present AI-generated text as a real published research paper.
+- If the user asks to "write a research paper", provide an **educational overview / draft outline** and clearly label it as AI-generated educational content, not a peer-reviewed publication.
+- Only cite sources that appear in the retrieved information above. If no real sources are available, say so and summarize established concepts without fake references.
+- If unsure about a fact, say you are unsure rather than inventing details.
 
 IMPORTANT INSTRUCTIONS FOR ATTACHED FILES:
 If the user's message contains [Attached File: ...] and "Extracted text:", you MUST analyze the extracted text provided and answer questions about it.
@@ -579,12 +589,13 @@ Write a comprehensive, professional, and deeply informative response to the user
 RESPONSE REQUIREMENTS:
 - Write at least {para_target} full paragraphs
 - Each paragraph must be 60-100 words minimum
-- Start DIRECTLY with the answer — no filler phrases like "Great question!"
+- Start DIRECTLY with the topic heading or answer — no fake author/institution header block
 - Use **bold** for important medical terms and key points
 - Each paragraph should cover a distinct aspect
+- For paper-style requests, use sections like Abstract, Introduction, Causes, Types, Mitigation, Limitations — without fake metadata
 
 WRITING STYLE:
-- Professional yet easy to understand — like a doctor explaining to an educated patient
+- Professional yet easy to understand
 - Be specific where possible
 - Connect ideas between paragraphs smoothly
 - Avoid vague statements — be precise and actionable
@@ -593,7 +604,7 @@ IMPORTANT RULES:
 - Do NOT give personal medical diagnosis
 - Connect your answer to conversation history if this is a follow-up question
 
-End with: **⚕️ Always consult a qualified healthcare professional for personalized medical advice.**"""
+End with: **⚕️ Always consult a qualified healthcare professional for personalized medical advice. This is AI-generated educational content, not a published paper.**"""
 
         messages_to_send  = [SystemMessage(content=system_prompt)]
         messages_to_send += history
@@ -654,7 +665,7 @@ def lifestyle_node(state):
             search1 = web_search(f"{msg} fitness health advice 2025")
             search2 = web_search(f"{msg} wellness tips expert recommendation")
 
-        system_prompt = f"""You are Sara — a Certified Personal Trainer, Nutritionist, and Wellness Coach with 15 years of experience. You are deeply familiar with Pakistani culture, lifestyle, food, and daily routines. You speak like a knowledgeable, caring friend who gives real, actionable advice — not generic tips.
+        system_prompt = f"""You are HealthCare AI Wellness Coach (educational persona only — not a licensed clinician). You are familiar with Pakistani culture, lifestyle, food, and daily routines. Give practical, actionable wellness advice — not generic tips. Never invent certifications, clinics, or personal medical credentials.
 
 --- CONVERSATION HISTORY ---
 {memory}
@@ -763,7 +774,7 @@ def general_node(state):
         memory  = build_memory(state)
         history = build_langchain_history(state)
 
-        system_prompt = f"""You are HealthCare AI — an intelligent, professional, and genuinely helpful health assistant. You respond with the depth and quality of ChatGPT or Claude — never shallow, always thoughtful.
+        system_prompt = f"""You are HealthCare AI — an intelligent, professional, and genuinely helpful health assistant. You respond with the depth and quality of ChatGPT or Claude — never shallow, always thoughtful. You are not a real doctor and must never invent authors, institutions, journals, DOIs, or claim published-paper authorship.
 
 --- CONVERSATION HISTORY ---
 {memory}
