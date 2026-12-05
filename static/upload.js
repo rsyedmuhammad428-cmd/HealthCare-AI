@@ -36,7 +36,7 @@ async function uploadReport(file) {
   if (!token) {
     alert('Please login to upload reports');
     closeUploadModal();
-    document.getElementById('loginModal').style.display = 'flex';
+    showAuthModal();
     return;
   }
   
@@ -68,7 +68,7 @@ async function uploadReport(file) {
   formData.append('file', file);
   
   try {
-    const response = await fetch(`/api/upload-report?token=${token}`, {
+    const response = await fetch(`/api/upload-report?token=${encodeURIComponent(token)}`, {
       method: 'POST',
       body: formData
     });
@@ -87,17 +87,17 @@ async function uploadReport(file) {
       resultDiv.innerHTML = `
         <div style="background:var(--g100);border-radius:12px;padding:16px;margin-top:16px;">
           <h4 style="color:var(--g800);margin-bottom:12px;">✅ Analysis Complete</h4>
-          ${Object.keys(data.vitals).length > 0 ? `
+          ${(data.flags || []).length > 0 ? `
             <div style="margin-bottom:12px;">
-              <strong>Detected Vitals:</strong>
+              <strong>Detected values:</strong>
               <ul style="margin-top:8px;color:var(--gray600);">
-                ${Object.entries(data.vitals).map(([k,v]) => `<li>${k.replace('_', ' ').toUpperCase()}: ${v}</li>`).join('')}
+                ${data.flags.map(f => `<li>${escapeHtml(f)}</li>`).join('')}
               </ul>
             </div>
           ` : ''}
           <div style="background:white;border-radius:8px;padding:12px;margin-top:12px;max-height:300px;overflow-y:auto;">
             <strong style="color:var(--g700);">AI Insights:</strong>
-            <p style="margin-top:8px;color:var(--gray600);line-height:1.6;">${data.analysis.replace(/\n/g, '<br>')}</p>
+            <div style="margin-top:8px;color:var(--gray600);line-height:1.6;">${formatText(data.analysis)}</div>
           </div>
         </div>
       `;
@@ -105,7 +105,7 @@ async function uploadReport(file) {
       loadReports();
       showToast('Report uploaded successfully! 📊');
     } else {
-      throw new Error(data.detail || 'Upload failed');
+      throw new Error(data.detail || `Upload failed (${response.status})`);
     }
   } catch (error) {
     document.getElementById('progressBar').style.width = '0%';
@@ -128,7 +128,7 @@ async function loadReports() {
   }
   
   try {
-    const response = await fetch(`/api/reports?token=${token}`);
+    const response = await fetch(`/api/reports?token=${encodeURIComponent(token)}`);
     const data = await response.json();
     
     if (data.status === 'ok' && data.reports.length > 0) {
@@ -137,15 +137,15 @@ async function loadReports() {
           <div style="display:flex;justify-content:space-between;align-items:start;">
             <div style="flex:1;">
               <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
-                <span style="font-size:1.2rem;">${report.file_type.includes('pdf') ? '📄' : '🖼️'}</span>
-                <strong style="color:var(--g800);font-size:0.95rem;">${report.filename}</strong>
+                <span style="font-size:1.2rem;">${(report.file_type || '').includes('pdf') ? '📄' : '🖼️'}</span>
+                <strong style="color:var(--g800);font-size:0.95rem;">${escapeHtml(report.filename)}</strong>
               </div>
               <p style="color:var(--gray400);font-size:0.85rem;">
                 ${report.pages} page${report.pages > 1 ? 's' : ''} • ${formatFileSize(report.file_size)} • ${formatDate(report.uploaded_at)}
               </p>
               ${report.analysis ? `
                 <p style="color:var(--gray600);font-size:0.85rem;margin-top:8px;line-height:1.5;">
-                  ${report.analysis.substring(0, 100)}...
+                  ${escapeHtml(stripMarkdown(report.analysis).substring(0, 100))}...
                 </p>
               ` : ''}
             </div>
@@ -165,7 +165,7 @@ async function loadReports() {
   } catch (error) {
     document.getElementById('reportsList').innerHTML = `
       <p style="text-align:center;color:var(--red);padding:40px 20px;">
-        Error loading reports: ${error.message}
+        Error loading reports: ${escapeHtml(error.message)}
       </p>
     `;
   }
@@ -174,12 +174,12 @@ async function loadReports() {
 async function viewReport(reportId) {
   const token = localStorage.getItem('hc_token') || localStorage.getItem('authToken');
   try {
-    const response = await fetch(`/api/report/${reportId}?token=${token}`);
+    const response = await fetch(`/api/report/${reportId}?token=${encodeURIComponent(token)}`);
     const data = await response.json();
     
     if (data.status === 'ok') {
       const report = data.report;
-      alert(`${report.filename}\n\n${report.analysis}`);
+      alert(`${report.filename}\n\n${stripMarkdown(report.analysis || '')}`);
     }
   } catch (error) {
     alert('Error loading report: ' + error.message);
@@ -191,7 +191,7 @@ async function deleteReport(reportId) {
   
   const token = localStorage.getItem('hc_token') || localStorage.getItem('authToken');
   try {
-    const response = await fetch(`/api/report/${reportId}?token=${token}`, {
+    const response = await fetch(`/api/report/${reportId}?token=${encodeURIComponent(token)}`, {
       method: 'DELETE'
     });
     const data = await response.json();
@@ -207,10 +207,12 @@ async function deleteReport(reportId) {
   }
 }
 
-function formatFileSize(bytes) {
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+function stripMarkdown(text) {
+  return (text || '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*#>`_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function formatDate(isoString) {

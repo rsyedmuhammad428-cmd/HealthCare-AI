@@ -11,7 +11,6 @@ WORKDIR /app
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
-    libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 USER user
 
@@ -24,9 +23,7 @@ ENV HOST=0.0.0.0
 ENV PORT=7860
 ENV DB_PATH=/app/data/healthcare.db
 ENV UPLOAD_DIR=/app/uploads
-# Groq retired llama-3.3-70b-versatile on 2026-08-16; keep a live default in-image.
-ENV GROQ_MODEL=openai/gpt-oss-20b
-ENV ENABLE_CONTEXT_WEB_SEARCH=1
+ENV GROQ_MODEL=openai/gpt-oss-120b
 ENV WEB_SEARCH_ENABLED=1
 ENV WEB_SEARCH_TIMEOUT_SECONDS=8
 

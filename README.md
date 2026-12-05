@@ -1,8 +1,18 @@
+---
+title: Healthcare AI Agent
+emoji: 🏥
+colorFrom: green
+colorTo: blue
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # 🏥 HealthCare AI Agent
 
 **HealthCare AI Agent** is an AI-powered healthcare assistant designed to help users understand health-related questions, analyze medical reports, and access useful healthcare information through an intelligent conversational interface.
 
-Built using **Python, FastAPI, LangChain, and LangGraph**, the application combines LLM-powered responses, specialized AI nodes, document processing, OCR, machine learning components, and a SQLite database.
+Built using **Python, FastAPI, LangChain, and LangGraph**, the application combines LLM-powered responses, specialized AI nodes, retrieval-augmented generation (RAG), document processing, OCR, and a SQLite database.
 
 **Powered by RazaZaidi.AI**
 
@@ -43,85 +53,50 @@ The application uses **LangChain and LangGraph** to organize the AI workflow. In
 ```mermaid
 flowchart TD
     A[User Input] --> B[FastAPI Backend]
-    B --> C[Intent Detection]
-    C --> D{LangGraph Router}
+    B --> C[Triage: intent detection]
+    C -->|emergency| E[Emergency Node<br/>vetted first-aid templates]
+    C -->|report| R[Report Node<br/>uploaded report + lab checks]
+    C -->|research| F[Researcher Node]
+    C -->|lifestyle| G[Lifestyle Node]
+    C -->|general| H[General Node]
 
-    D --> E[Triage Node]
-    D --> F[Researcher Node]
-    D --> G[Lifestyle Node]
-    D --> H[General Node]
-
-    E --> I[LLM Processing]
-    F --> I
-    G --> I
-    H --> I
-
-    I --> J[Generate Response]
-    J --> K[Return to User]
+    F & G & H --> S[Retrieval: curated facts + MedlinePlus + Wikipedia + web]
+    S --> I[Grounded LLM generation]
+    R --> I
+    I --> V[Citation check + source list]
+    E --> K[Return to User]
+    V --> K
 ```
 
 ### Specialized AI Nodes
 
 | AI Node | Responsibility |
 |---|---|
-| Triage Node | Handles symptom-related queries and potentially urgent health concerns. |
-| Researcher Node | Uses external research tools to gather relevant healthcare information. |
-| Lifestyle Node | Handles general wellness, nutrition, and lifestyle-related questions. |
-| General Node | Processes general healthcare conversations that do not require specialized routing. |
+| Triage | Detects the intent (emergency, report, research, lifestyle, general); follow-ups like "tell me more" keep the previous topic. |
+| Emergency | Answers known emergencies (CPR, choking, heart attack, stroke, bleeding, burns, fractures, crisis support) from fixed, reviewed first-aid steps with local emergency numbers (1122 in Pakistan). |
+| Report | Explains uploaded lab reports using only values found in the file, plus rule-based checks against standard adult ranges. |
+| Researcher | In-depth explanations of diseases, treatments and healthcare technology, with citations. |
+| Lifestyle | Diet, exercise, sleep and habit coaching with locally relevant (Pakistani/South Asian) examples. |
+| General | Everyday health questions, medicines and small talk. |
 
-### LangGraph State Management
+### Anti-Hallucination Design
 
-The workflow uses a shared state structure to maintain information throughout execution.
-
-The state includes:
-
-- `messages` – Conversation messages.
-- `intent` – Detected query category.
-- `response` – Generated assistant response.
-
-This allows nodes to process the same conversation context and return their results through the graph.
-
-### Intent Detection and Machine Learning
-
-The project contains two intent-detection components:
-
-1. **Rule-Based Intent Detection:** Used by the active LangGraph workflow to identify query categories and route requests.
-2. **TF-IDF + Logistic Regression:** A separate machine learning classifier available in the `nlu/` directory for text classification.
-
-The standalone ML classifier is not currently connected to the active LangGraph workflow.
+- **Curated reference facts** (`healthcare/knowledge.py`): verified thresholds and limits (AHA blood pressure, ADA diabetes, lipids, BMI incl. Asian cut-offs, vital signs, NHS paracetamol/ibuprofen doses, WHO activity, sleep) are retrieved first.
+- **Live retrieval** (`healthcare/retrieval.py`): MedlinePlus (NIH), Wikipedia and DuckDuckGo in parallel; trusted medical publishers are ranked first and irrelevant results dropped.
+- **Strict prompts** (`healthcare/prompts.py`): cite only retrieved sources, never invent numbers, doses or references, say when unsure, reply in the user's language (incl. Roman Urdu).
+- **Citation verification** (`healthcare/nodes.py`): citations to non-existent sources are removed and the source list is built by the app, not the model.
+- **Graceful degradation**: if every LLM fails, users still get the retrieved sources or a rule-based report summary.
 
 ## 🤖 LLM Integration
 
-The application supports multiple LLM providers to offer flexibility in model selection.
+| Order | Provider | Default model (env var) |
+|---|---|---|
+| 1 | Groq | `openai/gpt-oss-120b` (`GROQ_MODEL`) |
+| 2 | Groq | `openai/gpt-oss-20b` (`GROQ_BACKUP_MODEL`) |
+| 3 | Google Gemini | `gemini-2.5-flash` (`GEMINI_MODEL`) |
+| 4 | OpenRouter | `google/gemma-4-31b-it:free` (`OPENROUTER_MODEL`) |
 
-| Provider | Model |
-|---|---|
-| Groq | `openai/gpt-oss-20b` |
-| Google Gemini | `gemini-2.0-flash-lite` |
-| OpenRouter | `mistralai/mistral-7b-instruct:free` |
-
-The provider configuration and client initialization are managed in:
-
-```text
-healthcare/models.py
-```
-
-The application uses a configured provider-selection order. Provider initialization fallback should not be confused with guaranteed automatic recovery from every generation-time API failure.
-
-## 🔎 Medical Research Tools
-
-The project includes research and utility tools in `healthcare/tools.py`.
-
-Main capabilities include:
-
-- DuckDuckGo-based web searching.
-- Bing search fallback.
-- Wikipedia information retrieval.
-- Fetching content from permitted medical websites.
-- Saving and loading files.
-- Displaying retrieved research information.
-
-These tools help the Researcher Node access additional information when processing relevant queries.
+Configured in `healthcare/models.py`. Only providers with an API key are used, and fallback happens automatically when a call fails (rate limit, timeout, retired model).
 
 ## 📄 Medical Report Processing
 
@@ -219,7 +194,7 @@ The frontend communicates with the FastAPI backend through REST API endpoints.
 | ASGI Server | Uvicorn |
 | AI Frameworks | LangChain, LangGraph |
 | LLM Providers | Groq, Google Gemini, OpenRouter |
-| Machine Learning | Scikit-learn, TF-IDF, Logistic Regression |
+| Retrieval (RAG) | MedlinePlus (NIH), Wikipedia, DuckDuckGo, curated reference facts |
 | Database | SQLite |
 | Authentication | JWT, bcrypt |
 | PDF Processing | pdfplumber |
@@ -236,48 +211,36 @@ The frontend communicates with the FastAPI backend through REST API endpoints.
 HealthCare-AI/
 │
 ├── healthcare/
-│   ├── graph.py                 # LangGraph workflow and state management
-│   ├── nodes.py                 # Specialized healthcare AI nodes
-│   ├── models.py                # LLM provider configuration
-│   ├── tools.py                 # Web research and utility tools
-│   └── report_parser.py         # Medical document extraction
-│
-├── nlu/
-│   ├── classifier.py            # TF-IDF and Logistic Regression classifier
-│   └── train.py                 # Machine learning model training
+│   ├── graph.py                 # LangGraph workflow and state
+│   ├── nodes.py                 # Agent nodes, citation verification
+│   ├── routing.py               # Intent detection
+│   ├── prompts.py               # System prompts and accuracy rules
+│   ├── retrieval.py             # MedlinePlus / Wikipedia / web retrieval
+│   ├── knowledge.py             # Curated reference facts
+│   ├── emergency.py             # Vetted first-aid templates
+│   ├── models.py                # LLM providers and fallback chain
+│   └── report_parser.py         # Report text extraction and lab checks
 │
 ├── website/
-│   ├── app.py                   # Website API routes
-│   ├── auth.py                  # Authentication and JWT handling
-│   └── database.py              # SQLite database operations
+│   ├── app.py                   # API routes
+│   ├── auth.py                  # Authentication and JWT
+│   ├── database.py              # SQLite operations
+│   └── templates/index.html     # Main interface
 │
-├── templates/
-│   ├── index.html               # Main application interface
-│   └── upload_modal.html        # Medical report upload interface
+├── static/                      # style.css, script.js, upload.js
+├── tests/                       # pytest suite
 │
-├── static/
-│   ├── style.css                # Frontend styling
-│   ├── script.js                # Main frontend interactions
-│   └── upload.js                # Upload-related functionality
-│
-├── uploads/                     # Runtime uploaded documents
-├── artifacts/                   # Runtime and generated data
-│
-├── app.py                       # Application entry point
-├── main.py                      # Local Uvicorn entry point
+├── app.py                       # Entry point (uvicorn app:app)
+├── main.py                      # Local run script
 ├── requirements.txt             # Python dependencies
-├── Dockerfile                   # Docker image configuration
-├── docker-compose.yml           # Docker Compose configuration
-├── render.yaml                  # Render deployment configuration
-├── .env.example                 # Environment variables template
-├── .dockerignore                # Docker ignored files
-│
-├── DEPLOYMENT_A_TO_Z.md         # Deployment instructions
-├── UPLOAD_FEATURE_SETUP.md      # Upload feature documentation
-└── README.md                    # Project documentation
+├── requirements-dev.txt         # Test dependencies
+├── Dockerfile                   # Docker image (used by Hugging Face Spaces)
+├── docker-compose.yml
+├── render.yaml
+└── .env.example                 # Environment variables template
 ```
 
-*Note: Runtime directories and generated database files may be created when the application runs and may not be included in the Git repository.*
+*Runtime folders (`uploads/`, `artifacts/`) and the SQLite database are created when the app runs and are not committed.*
 
 ## ⚙️ Installation and Setup
 
@@ -325,6 +288,7 @@ Add your API keys and configuration:
 SECRET_KEY=your_secret_key
 
 GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-120b
 GOOGLE_API_KEY=your_google_api_key
 OPENROUTER_API_KEY=your_openrouter_api_key
 
@@ -334,7 +298,14 @@ PORT=8000
 
 Keep your API keys private and never commit your `.env` file to GitHub.
 
-### 5. Run the Application
+### 5. Run the Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+### 6. Run the Application
 
 ```bash
 uvicorn main:app --reload
@@ -386,7 +357,6 @@ For cloud deployment, the repository also includes a Render configuration and de
 Potential improvements for future versions include:
 
 - Implementing complete RAG using LangChain, embeddings, and a vector database.
-- Integrating the ML intent classifier into the LangGraph workflow.
 - Improving medical document extraction and OCR accuracy.
 - Adding more structured healthcare data visualization.
 - Improving evaluation and safety controls for AI-generated responses.

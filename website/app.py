@@ -1,36 +1,48 @@
-import sys
+import json
 import os
+import re
+import sys
+import uuid
 from pathlib import Path
+from typing import Optional
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
 
-from website.database import save_chat, get_chat_history, clear_history, create_user, get_user
-from website.database import save_medical_report, get_user_reports, get_report_by_id, delete_report
-from website.database import save_health_profile, get_health_profile
-from website.auth import hash_password, verify_password, create_token, verify_token
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+
 from healthcare.graph import chat
-from healthcare.report_parser import (
-    parse_medical_report,
-    extract_vitals,
-    analyze_report_health,
-    detect_file_type,
+from healthcare.report_parser import ALLOWED_EXTENSIONS, analyze_report_health, build_report, parse_medical_report
+from healthcare.routing import is_followup, refers_to_report
+from website.auth import create_token, hash_password, verify_password, verify_token
+from website.database import (
+    clear_history,
+    create_user,
+    delete_report,
+    get_chat_history,
+    get_health_profile,
+    get_latest_report,
+    get_report_by_id,
+    get_user,
+    get_user_reports,
+    save_chat,
+    save_health_profile,
+    save_medical_report,
 )
-from healthcare.nodes import build_report_fallback_response, detect_intent
-import json
-import shutil
-from fastapi import UploadFile, File, Form
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+HISTORY_TURNS = 5
+GUEST_HISTORY_CHARS = 2000
 
 app = FastAPI(title="HealthCare AI Chatbot")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -43,132 +55,93 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
-def static_asset_version(*relative_parts: str) -> str:
-    """Return a cache-busting version token based on file modification time."""
-    try:
-        path = STATIC_DIR.joinpath(*relative_parts)
-        return str(int(path.stat().st_mtime))
-    except OSError:
-        return "1"
+class Turn(BaseModel):
+    message: str = ""
+    response: str = ""
+    intent: Optional[str] = None
+
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., max_length=8000)
     token: Optional[str] = None
+    # Guests have no stored history, so the browser sends the last few turns.
+    history: list[Turn] = Field(default_factory=list)
+
 
 class RegisterRequest(BaseModel):
-    username: str
-    email: str
-    password: str
+    username: str = Field(..., min_length=3, max_length=40)
+    email: str = Field(..., max_length=120)
+    password: str = Field(..., min_length=6, max_length=72)
+
 
 class LoginRequest(BaseModel):
     username: str
     password: str
 
 
-CHAT_UPLOAD_ALLOWED_TYPES = [
-    "image/jpeg",
-    "image/png",
-    "image/bmp",
-    "image/tiff",
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-]
-CHAT_UPLOAD_ALLOWED_EXTENSIONS = {
-    ".pdf",
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".bmp",
-    ".tiff",
-    ".tif",
-    ".doc",
-    ".docx",
-    ".txt",
-}
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def static_asset_version(name: str) -> str:
+    """Cache-busting token based on the file's modification time."""
+    try:
+        return str(int((STATIC_DIR / name).stat().st_mtime))
+    except OSError:
+        return "1"
 
 
-def build_uploaded_file_prompt(filename: str, extracted_text: str, vitals: dict, parse_error: str = None) -> str:
-    """Build a structured prompt segment so the agent can answer from extracted file contents."""
-    safe_text = (extracted_text or "").strip()
-    if not safe_text:
-        safe_text = "No readable text could be extracted from this file."
+def current_user_id(token: Optional[str]) -> Optional[int]:
+    """User id for a valid token; None for guests. Guests are never stored under a shared id."""
+    payload = verify_token(token)
+    return payload.get("user_id") if payload else None
 
-    lines = [
-        f"[Attached File: {filename}]",
-        "You are given extracted content from the user's uploaded file.",
-        "Treat this extracted content as primary evidence for your answer.",
-        "If the user asks whether the report is normal, explain the key findings, what looks reassuring, and what may need medical follow-up.",
-        "If the extracted content looks incomplete or OCR is weak, say that clearly and answer cautiously.",
+
+def require_user_id(token: Optional[str]) -> int:
+    user_id = current_user_id(token)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    return user_id
+
+
+def load_history(user_id: Optional[int], client_history: list[Turn]) -> list[dict]:
+    if user_id is not None:
+        return get_chat_history(user_id, limit=HISTORY_TURNS)
+    return [
+        {"message": t.message[:GUEST_HISTORY_CHARS], "response": t.response[:GUEST_HISTORY_CHARS], "intent": t.intent}
+        for t in client_history[-HISTORY_TURNS:]
     ]
 
-    if parse_error:
-        lines.append(f"File extraction note: {parse_error}")
-        lines.append(
-            "If this note mentions missing OCR/PDF dependencies, explain which dependency is missing and how the user can fix it."
-        )
 
-    if vitals:
-        lines.append("Detected vitals or report values:")
-        lines.append(json.dumps(vitals, indent=2))
-
-    lines.append("Extracted text:")
-    lines.append(safe_text[:6000])
-    return "\n".join(lines)
+def safe_filename(name: str) -> str:
+    """Strip directories and unusual characters (prevents path traversal like '../../app.py')."""
+    base = Path(name or "upload").name
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "upload"
+    return base[-100:]
 
 
-def get_file_extension(filename: str) -> str:
-    return os.path.splitext(filename or "")[1].lower()
+async def save_and_parse_upload(file: UploadFile, user_id: Optional[int]) -> tuple[Path, int, dict]:
+    """Validate, store and parse an upload. Returns (path, size, parse_result)."""
+    original = file.filename or "upload"
+    if Path(original).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported file type. Allowed: PDF, JPG, PNG, BMP, TIFF, DOCX, TXT.")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="File size must be under 10 MB.")
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+
+    folder = UPLOAD_DIR / (str(user_id) if user_id is not None else "guest")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{uuid.uuid4().hex[:12]}_{safe_filename(original)}"
+    path.write_bytes(data)
+
+    result = await run_in_threadpool(parse_medical_report, str(path))
+    if not result["success"]:
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=result.get("error") or "Could not read this file.")
+    return path, len(data), result
 
 
-def is_allowed_upload(filename: str, content_type: str | None) -> bool:
-    ext = get_file_extension(filename)
-    normalized_type = (content_type or "").lower().strip()
-    if normalized_type in CHAT_UPLOAD_ALLOWED_TYPES:
-        return True
-    if ext in CHAT_UPLOAD_ALLOWED_EXTENSIONS:
-        return True
-    return False
-
-
-def choose_stored_file_type(file_path: str, original_content_type: str | None) -> str:
-    """Prefer detected type, then original type, then extension fallback."""
-    detected = detect_file_type(file_path)
-    if detected and detected != "application/octet-stream":
-        return detected
-    normalized_type = (original_content_type or "").lower().strip()
-    if normalized_type:
-        return normalized_type
-    return detect_file_type(file_path)
-
-
-def build_unsupported_upload_error(filename: str, content_type: str | None, parse_error: str | None = None) -> str:
-    """Return a clear error when a saved upload still can't be parsed as a supported file."""
-    ext = get_file_extension(filename) or "(no extension)"
-    normalized_type = (content_type or "").strip() or "(empty content type)"
-    base = (
-        "Unsupported file type for upload. "
-        "Allowed: PDF, JPG, PNG, BMP, TIFF, DOC, DOCX, TXT."
-    )
-    details = f" Received extension: {ext}. Received content type: {normalized_type}."
-    if parse_error:
-        details += f" Parser note: {parse_error}"
-    return base + details
-
-
-def build_local_upload_analysis(message: str, filename: str, extracted_text: str, vitals: dict, parse_error: str = None) -> str:
-    """Produce a dependable local analysis for uploaded files without requiring an external LLM."""
-    combined = (message or "Please analyze my uploaded file.").strip()
-    if combined:
-        combined += "\n\n"
-    combined += build_uploaded_file_prompt(
-        filename=filename,
-        extracted_text=extracted_text,
-        vitals=vitals,
-        parse_error=parse_error,
-    )
-    return build_report_fallback_response(combined)
+# ── Pages & auth ─────────────────────────────────────────────────────────────
 
 @app.get("/")
 async def home(request: Request):
@@ -176,388 +149,202 @@ async def home(request: Request):
         request=request,
         name="index.html",
         context={
-            "request": request,
             "script_js_version": static_asset_version("script.js"),
             "upload_js_version": static_asset_version("upload.js"),
-        }
+        },
     )
 
-@app.post("/api/register")
-async def register(req: RegisterRequest):
-    try:
-        hashed = hash_password(req.password)
-        success = create_user(req.username, req.email, hashed)
-        if not success:
-            raise HTTPException(status_code=400, detail="Username or email already exists!")
-        return {"message": "Registration successful!", "status": "ok"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/login")
-async def login(req: LoginRequest):
-    try:
-        user = get_user(req.username)
-        if not user or not verify_password(req.password, user["password"]):
-            raise HTTPException(status_code=401, detail="Invalid username or password!")
-        token = create_token({"user_id": user["id"], "username": user["username"]})
-        return {"token": token, "username": user["username"], "status": "ok"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/chat")
-async def chat_endpoint(req: ChatRequest):
-    try:
-        user_id = 1
-        username = "guest"
-        if req.token:
-            payload = verify_token(req.token)
-            if payload:
-                user_id = payload.get("user_id", 1)
-                username = payload.get("username", "guest")
-        history = get_chat_history(user_id, limit=5)
-        previous_intent = "general"
-        if history:
-            previous_intent = history[-1].get("intent", "general") or "general"
-        intent = detect_intent(req.message, {"last_intent": previous_intent})
-        response = chat(req.message, history)
-        save_chat(user_id, req.message, response, intent)
-        return {"response": response, "intent": intent, "username": username, "status": "ok"}
-    except Exception as e:
-        return {"response": "Sorry, please try again.", "intent": "error", "status": "error"}
-
-
-@app.post("/api/chat-upload")
-async def chat_upload(message: str = Form(None), token: str = Form(None), file: UploadFile = File(None)):
-    """Chat endpoint that accepts an optional file upload. Saves and parses the file and includes parsed text in the chat context."""
-    try:
-        user_id = 1
-        username = "guest"
-        if token:
-            payload = verify_token(token)
-            if payload:
-                user_id = payload.get("user_id", 1)
-                username = payload.get("username", "guest")
-        # If a file was uploaded, save and parse it
-        parsed_text = None
-        vitals = {}
-        parse_error = None
-        if file:
-            file_bytes = await file.read()
-            if len(file_bytes) > 10 * 1024 * 1024:
-                raise HTTPException(status_code=400, detail="File size must be under 10MB")
-            user_dir = UPLOAD_DIR / str(user_id)
-            user_dir.mkdir(parents=True, exist_ok=True)
-            filename = f"{user_id}_{file.filename.replace(' ', '_')}"
-            file_path = user_dir / filename
-            with open(file_path, "wb") as f:
-                f.write(file_bytes)
-            stored_file_type = choose_stored_file_type(str(file_path), file.content_type)
-            parse_result = parse_medical_report(str(file_path))
-            print(f"DEBUG parse_medical_report result: {parse_result}")
-            if not is_allowed_upload(file.filename, stored_file_type):
-                raise HTTPException(
-                    status_code=400,
-                    detail=build_unsupported_upload_error(file.filename, stored_file_type, parse_result.get("error"))
-                )
-            if parse_result["success"]:
-                parsed_text = parse_result["text"]
-                vitals = extract_vitals(parsed_text)
-            else:
-                parse_error = parse_result.get("error", "Parse failed")
-                if "unsupported" in parse_error.lower():
-                    raise HTTPException(
-                        status_code=400,
-                        detail=build_unsupported_upload_error(file.filename, stored_file_type, parse_error)
-                    )
-                parsed_text = ""
-            # Save the report record (optional)
-            from website.database import save_medical_report
-            save_medical_report(
-                user_id=user_id,
-                filename=file.filename,
-                file_path=str(file_path),
-                file_type=stored_file_type,
-                file_size=len(file_bytes),
-                extracted_text=parsed_text,
-                vitals_json=json.dumps(vitals),
-                analysis_summary="", pages=parse_result.get("pages", 0)
-            )
-        # Build the combined message for the agent
-        combined = message or ""
-        if file:
-            if combined:
-                combined += "\n\n"
-            else:
-                combined = "Please analyze my uploaded file.\n\n"
-            combined += build_uploaded_file_prompt(
-                filename=file.filename,
-                extracted_text=parsed_text,
-                vitals=vitals,
-                parse_error=parse_error
-            )
-        print(f"DEBUG combined message sent to chat: {repr(combined)}")
-        if file:
-            response = build_local_upload_analysis(
-                message=message or "",
-                filename=file.filename,
-                extracted_text=parsed_text or "",
-                vitals=vitals,
-                parse_error=parse_error,
-            )
-        else:
-            history = get_chat_history(user_id, limit=5)
-            response = chat(combined, history)
-        saved_message = message or (f"Analyze {file.filename}" if file else "")
-        save_chat(user_id, saved_message, response, "upload")
-        return {"status": "ok", "response": response, "intent": "upload"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        import traceback
-        print(f"ERROR in /api/chat-upload: {traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/api/history")
-async def get_history(token: str):
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        history = get_chat_history(user_id, limit=50)
-        return {"history": history, "status": "ok"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.post("/api/clear")
-async def clear(token: str):
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        clear_history(user_id)
-        return {"message": "History cleared!", "status": "ok"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/health")
 async def health():
     return {"status": "healthy", "message": "HealthCare AI is running!"}
 
+
+@app.post("/api/register")
+def register(req: RegisterRequest):
+    if not create_user(req.username.strip(), req.email.strip(), hash_password(req.password)):
+        raise HTTPException(status_code=400, detail="Username or email already exists!")
+    return {"message": "Registration successful!", "status": "ok"}
+
+
+@app.post("/api/login")
+def login(req: LoginRequest):
+    user = get_user(req.username.strip())
+    if not user or not verify_password(req.password, user["password"]):
+        raise HTTPException(status_code=401, detail="Invalid username or password!")
+    token = create_token({"user_id": user["id"], "username": user["username"]})
+    return {"token": token, "username": user["username"], "status": "ok"}
+
+
+# ── Chat ─────────────────────────────────────────────────────────────────────
+# Sync endpoints run in FastAPI's thread pool, so a slow LLM call
+# doesn't block other users' requests.
+
+@app.post("/api/chat")
+def chat_endpoint(req: ChatRequest):
+    try:
+        user_id = current_user_id(req.token)
+        history = load_history(user_id, req.history)
+        last_intent = (history[-1].get("intent") if history else None) or None
+
+        # Follow-up questions about a previously uploaded report get that report as context.
+        report = None
+        if user_id is not None and (
+            refers_to_report(req.message) or (last_intent == "report" and is_followup(req.message))
+        ):
+            latest = get_latest_report(user_id)
+            if latest and latest["text"]:
+                report = build_report(latest["filename"], latest["text"])
+
+        result = chat(req.message, history, last_intent=last_intent, report=report)
+        if user_id is not None:
+            save_chat(user_id, req.message, result["response"], result["intent"])
+        return {"response": result["response"], "intent": result["intent"], "status": "ok"}
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return {"response": "Sorry, something went wrong. Please try again.", "intent": "error", "status": "error"}
+
+
+@app.post("/api/chat-upload")
+async def chat_upload(message: str = Form(""), token: str = Form(""), history: str = Form("[]"),
+                      file: UploadFile = File(None)):
+    """Chat turn with an optional attached file; the file's text is given to the report agent."""
+    user_id = current_user_id(token)
+    try:
+        client_history = [Turn(**t) for t in json.loads(history or "[]")][-HISTORY_TURNS:]
+    except (ValueError, TypeError):
+        client_history = []
+    chat_history = load_history(user_id, client_history)
+    message = (message or "").strip()
+
+    if not file or not file.filename:
+        result = await run_in_threadpool(chat, message, chat_history)
+    else:
+        path, size, parsed = await save_and_parse_upload(file, user_id)
+        report = build_report(file.filename, parsed["text"])
+        question = message or "Please explain this report: summarise the key findings and flag any abnormal values."
+        result = await run_in_threadpool(chat, question, chat_history, None, report)
+
+        if user_id is not None:
+            save_medical_report(
+                user_id=user_id, filename=file.filename, file_path=str(path), file_type=parsed["file_type"],
+                file_size=size, extracted_text=parsed["text"], vitals_json=json.dumps(report["vitals"]),
+                analysis_summary=result["response"], pages=parsed["pages"],
+            )
+        else:
+            path.unlink(missing_ok=True)  # guests' medical files are not kept on the server
+        message = message or f"Analyze {file.filename}"
+
+    if user_id is not None:
+        save_chat(user_id, message, result["response"], result["intent"])
+    return {"status": "ok", "response": result["response"], "intent": result["intent"]}
+
+
+@app.get("/api/history")
+def get_history(token: str):
+    return {"history": get_chat_history(require_user_id(token), limit=50), "status": "ok"}
+
+
+@app.post("/api/clear")
+def clear(token: str):
+    clear_history(require_user_id(token))
+    return {"message": "History cleared!", "status": "ok"}
+
+
+# ── Reports ──────────────────────────────────────────────────────────────────
+
 @app.post("/api/upload-report")
 async def upload_report(token: str, file: UploadFile = File(...)):
-    """Upload a medical report (image or PDF) for analysis"""
-    try:
-        # Verify user
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        
-        # Validate file type
-        # Validate file size (max 10MB)
-        file_bytes = await file.read()
-        if len(file_bytes) > 10 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="File size must be under 10MB")
-        
-        # Create user upload directory
-        user_dir = UPLOAD_DIR / str(user_id)
-        user_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Save file
-        filename = f"{user_id}_{file.filename.replace(' ', '_')}"
-        file_path = user_dir / filename
-        with open(file_path, "wb") as f:
-            f.write(file_bytes)
-        stored_file_type = choose_stored_file_type(str(file_path), file.content_type)
-        
-        # Parse the report
-        parse_result = parse_medical_report(str(file_path))
-        if not is_allowed_upload(file.filename, stored_file_type):
-            raise HTTPException(
-                status_code=400,
-                detail=build_unsupported_upload_error(file.filename, stored_file_type, parse_result.get("error"))
-            )
-        
-        if not parse_result["success"]:
-            raise HTTPException(
-                status_code=400,
-                detail=parse_result["error"] or build_unsupported_upload_error(file.filename, stored_file_type)
-            )
-        
-        # Extract vitals and generate analysis
-        vitals = extract_vitals(parse_result["text"])
-        analysis = analyze_report_health(parse_result["text"], vitals)
-        
-        ai_analysis = build_local_upload_analysis(
-            message="Please analyze this uploaded report and summarize the key findings.",
-            filename=file.filename,
-            extracted_text=parse_result["text"],
-            vitals=vitals,
-            parse_error=parse_result.get("error"),
-        )
-        
-        # Save to database
-        report_id = save_medical_report(
-            user_id=user_id,
-            filename=file.filename,
-            file_path=str(file_path),
-            file_type=stored_file_type,
-            file_size=len(file_bytes),
-            extracted_text=parse_result["text"],
-            vitals_json=json.dumps(vitals),
-            analysis_summary=f"{analysis}\n\nAI Analysis:\n{ai_analysis}",
-            pages=parse_result["pages"]
-        )
-        
-        return {
-            "status": "ok",
-            "report_id": report_id,
-            "filename": file.filename,
-            "pages": parse_result["pages"],
-            "vitals": vitals,
-            "analysis": ai_analysis,
-            "message": "Report uploaded and analyzed successfully!"
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    user_id = require_user_id(token)
+    path, size, parsed = await save_and_parse_upload(file, user_id)
+    report = build_report(file.filename, parsed["text"])
+    result = await run_in_threadpool(
+        chat, "Please explain this report: summarise the key findings and flag any abnormal values.", [], None, report
+    )
+    report_id = save_medical_report(
+        user_id=user_id, filename=file.filename, file_path=str(path), file_type=parsed["file_type"],
+        file_size=size, extracted_text=parsed["text"], vitals_json=json.dumps(report["vitals"]),
+        analysis_summary=result["response"], pages=parsed["pages"],
+    )
+    return {
+        "status": "ok",
+        "report_id": report_id,
+        "filename": file.filename,
+        "pages": parsed["pages"],
+        "vitals": report["vitals"],
+        "flags": analyze_report_health(report["vitals"]),
+        "analysis": result["response"],
+        "message": "Report uploaded and analyzed successfully!",
+    }
+
 
 @app.get("/api/reports")
-async def get_reports(token: str):
-    """Get user's uploaded medical reports"""
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        
-        reports = get_user_reports(user_id, limit=20)
-        return {"reports": reports, "status": "ok"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def get_reports(token: str):
+    return {"reports": get_user_reports(require_user_id(token), limit=20), "status": "ok"}
+
 
 @app.get("/api/report/{report_id}")
-async def get_report(report_id: int, token: str):
-    """Get detailed analysis of a specific report"""
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        
-        report = get_report_by_id(report_id, user_id)
-        if not report:
-            raise HTTPException(status_code=404, detail="Report not found")
-        
-        # Parse vitals JSON
-        vitals = json.loads(report["vitals_json"]) if report["vitals_json"] else {}
-        
-        return {
-            "status": "ok",
-            "report": {
-                "id": report["id"],
-                "filename": report["filename"],
-                "file_type": report["file_type"],
-                "pages": report["pages"],
-                "uploaded_at": report["uploaded_at"],
-                "vitals": vitals,
-                "analysis": report["analysis_summary"],
-                "extracted_text_preview": report["extracted_text"][:500] + "..." if len(report["extracted_text"]) > 500 else report["extracted_text"]
-            }
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def get_report(report_id: int, token: str):
+    report = get_report_by_id(report_id, require_user_id(token))
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    text = report["extracted_text"] or ""
+    return {
+        "status": "ok",
+        "report": {
+            "id": report["id"],
+            "filename": report["filename"],
+            "file_type": report["file_type"],
+            "pages": report["pages"],
+            "uploaded_at": report["uploaded_at"],
+            "vitals": json.loads(report["vitals_json"]) if report["vitals_json"] else {},
+            "analysis": report["analysis_summary"],
+            "extracted_text_preview": text[:500] + ("..." if len(text) > 500 else ""),
+        },
+    }
+
 
 @app.delete("/api/report/{report_id}")
-async def delete_report_endpoint(report_id: int, token: str):
-    """Delete a medical report"""
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        
-        # Get report to delete file
-        report = get_report_by_id(report_id, user_id)
-        if report and os.path.exists(report["file_path"]):
-            os.remove(report["file_path"])
-        
-        success = delete_report(report_id, user_id)
-        if success:
-            return {"status": "ok", "message": "Report deleted"}
-        else:
-            raise HTTPException(status_code=404, detail="Report not found")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def delete_report_endpoint(report_id: int, token: str):
+    user_id = require_user_id(token)
+    report = get_report_by_id(report_id, user_id)
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    Path(report["file_path"]).unlink(missing_ok=True)
+    delete_report(report_id, user_id)
+    return {"status": "ok", "message": "Report deleted"}
+
+
+# ── Health profile ───────────────────────────────────────────────────────────
 
 @app.post("/api/health-profile")
-async def update_health_profile(token: str, profile: dict):
-    """Update user's health profile (conditions, medications, allergies)"""
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        
-        save_health_profile(
-            user_id=user_id,
-            conditions=json.dumps(profile.get("conditions", [])),
-            medications=json.dumps(profile.get("medications", [])),
-            allergies=json.dumps(profile.get("allergies", [])),
-            blood_type=profile.get("blood_type"),
-            dob=profile.get("dob"),
-            gender=profile.get("gender")
-        )
-        
-        return {"status": "ok", "message": "Health profile updated"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def update_health_profile(token: str, profile: dict):
+    save_health_profile(
+        user_id=require_user_id(token),
+        conditions=json.dumps(profile.get("conditions", [])),
+        medications=json.dumps(profile.get("medications", [])),
+        allergies=json.dumps(profile.get("allergies", [])),
+        blood_type=profile.get("blood_type"),
+        dob=profile.get("dob"),
+        gender=profile.get("gender"),
+    )
+    return {"status": "ok", "message": "Health profile updated"}
+
 
 @app.get("/api/health-profile")
-async def get_user_health_profile(token: str):
-    """Get user's health profile"""
-    try:
-        payload = verify_token(token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="Invalid token!")
-        user_id = payload.get("user_id")
-        
-        profile = get_health_profile(user_id)
-        if profile:
-            # Parse JSON fields
-            return {
-                "status": "ok",
-                "profile": {
-                    "conditions": json.loads(profile["conditions"]) if profile["conditions"] else [],
-                    "medications": json.loads(profile["medications"]) if profile["medications"] else [],
-                    "allergies": json.loads(profile["allergies"]) if profile["allergies"] else [],
-                    "blood_type": profile["blood_type"],
-                    "dob": profile["dob"],
-                    "gender": profile["gender"]
-                }
-            }
+def get_user_health_profile(token: str):
+    profile = get_health_profile(require_user_id(token))
+    if not profile:
         return {"status": "ok", "profile": None}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {
+        "status": "ok",
+        "profile": {
+            "conditions": json.loads(profile["conditions"] or "[]"),
+            "medications": json.loads(profile["medications"] or "[]"),
+            "allergies": json.loads(profile["allergies"] or "[]"),
+            "blood_type": profile["blood_type"],
+            "dob": profile["dob"],
+            "gender": profile["gender"],
+        },
+    }

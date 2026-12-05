@@ -60,7 +60,8 @@ def init_db():
             gender TEXT,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id))""")
-    print("Database initialized!")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_chat_user_time ON chat_history(user_id, timestamp)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_reports_user_time ON medical_reports(user_id, uploaded_at)")
 
 def create_user(username: str, email: str, password: str) -> bool:
     try:
@@ -141,6 +142,13 @@ def get_report_by_id(report_id: int, user_id: int) -> dict:
                 "vitals_json": row[6], "analysis_summary": row[7], 
                 "pages": row[8], "uploaded_at": row[9]}
     return None
+
+def get_latest_report(user_id: int) -> dict:
+    """Most recent report with extracted text, used to answer follow-up questions about it."""
+    with get_db() as conn:
+        row = conn.execute("""SELECT filename, extracted_text FROM medical_reports
+                              WHERE user_id=? ORDER BY uploaded_at DESC LIMIT 1""", (user_id,)).fetchone()
+    return {"filename": row[0], "text": row[1] or ""} if row else None
 
 def delete_report(report_id: int, user_id: int) -> bool:
     """Delete a medical report"""

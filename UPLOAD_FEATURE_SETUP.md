@@ -93,7 +93,6 @@ D:\HealthCare AI Modal\
 │   ├── database.py               # New tables for reports & health profile
 │   └── templates\
 │       ├── index.html            # Updated with upload modal & reports panel
-│       └── upload_modal.html     # Standalone upload component (reference)
 ├── static\
 │   └── upload.js                 # Frontend upload functions
 ├── uploads\                      # User report storage
@@ -222,6 +221,6 @@ Let me know which one to build next!
 
 **Implementation Date:** April 19, 2026  
 **Status:** ✅ Complete & Ready to Use  
-**Dependencies:** Tesseract OCR (required), pdfplumber, pytesseract, pillow, python-magic-bin
+**Dependencies:** Tesseract OCR (required), pdfplumber, pytesseract, pillow
 
 Enjoy your new medical report upload feature! 🎉

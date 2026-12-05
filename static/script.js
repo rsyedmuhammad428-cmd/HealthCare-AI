@@ -1,21 +1,19 @@
 const API = "";
+const GUEST_HISTORY_TURNS = 5;
 let token = localStorage.getItem("hc_token") || null;
 let username = localStorage.getItem("hc_username") || "Guest";
 let chatActive = false;
 let attachedFile = null;
-let attachedFileData = null; // Store file info for rendering
-let voiceEnabled = false;
-let recognition = null;
-let isRecording = false;
+// Guests have no server-side history, so the last few turns are kept here
+// and sent with each request to give the assistant conversation context.
+let guestHistory = [];
 
-// ── Constants ───────────────────────────────────────
 const INTENT_MAP = {
     emergency: { icon: "🚨", label: "Emergency" },
     research: { icon: "🔬", label: "Research" },
     lifestyle: { icon: "🌿", label: "Lifestyle" },
+    report: { icon: "📄", label: "Report" },
     general: { icon: "💬", label: "General" },
-    greeting: { icon: "👋", label: "Greeting" },
-    goodbye: { icon: "👋", label: "Goodbye" }
 };
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -26,16 +24,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
 // ── UI ──────────────────────────────────────────────
 function updateUI() {
-    const li = !!token;
+    const loggedIn = !!token;
     document.getElementById("sideUsername").textContent = username;
     document.getElementById("sideAvatar").textContent = username[0].toUpperCase();
-    document.getElementById("sideRole").textContent = li ? "Logged in ✓" : "Click to login";
-    document.getElementById("authTopBtn").textContent = li ? "Logout" : "Login";
-    document.getElementById("userCard").onclick = li ? confirmLogout : showAuthModal;
-    document.getElementById("userActionBtn").onclick = li ? confirmLogout : showAuthModal;
+    document.getElementById("sideRole").textContent = loggedIn ? "Logged in ✓" : "Click to login";
+    document.getElementById("authTopBtn").textContent = loggedIn ? "Logout" : "Login";
+    document.getElementById("userCard").onclick = loggedIn ? confirmLogout : showAuthModal;
+    document.getElementById("userActionBtn").onclick = loggedIn ? confirmLogout : showAuthModal;
 }
 
-// ── Toast ───────────────────────────────────────────
 function showToast(msg) {
     let t = document.getElementById("toast");
     if (!t) {
@@ -47,34 +44,10 @@ function showToast(msg) {
     t.textContent = msg;
     t.style.opacity = "1";
     clearTimeout(t._timer);
-    t._timer = setTimeout(() => t.style.opacity = "0", 2500);
+    t._timer = setTimeout(() => (t.style.opacity = "0"), 2500);
 }
 
-// ── Voice Response Toggle ───────────────────────────
-function syncVoiceUI() {
-    const toggle = document.getElementById("voiceToggle");
-    const btn = document.getElementById("voiceRespBtn");
-    if (toggle) toggle.checked = voiceEnabled;
-    if (btn) {
-        if (voiceEnabled) {
-            btn.textContent = "🔊 Voice On";
-            btn.classList.add("voice-active");
-        } else {
-            btn.textContent = "🔇 Voice Off";
-            btn.classList.remove("voice-active");
-        }
-    }
-}
-
-function toggleVoiceResponse() {
-    voiceEnabled = !voiceEnabled;
-    localStorage.setItem("voiceEnabled", voiceEnabled);
-    syncVoiceUI();
-    if (!voiceEnabled) window.speechSynthesis?.cancel();
-    showToast(voiceEnabled ? "Voice response enabled 🔊" : "Voice response disabled 🔇");
-}
-
-// ── Sidebar ─────────────────────────────────────────
+// ── Sidebar & pages ─────────────────────────────────
 function openSidebar() {
     document.getElementById("sidebar").classList.add("open");
     document.getElementById("overlay").classList.add("show");
@@ -84,12 +57,10 @@ function closeSidebar() {
     document.getElementById("overlay").classList.remove("show");
 }
 
-// ── Pages ───────────────────────────────────────────
 function showWelcome() {
     document.getElementById("welcomePage").style.display = "flex";
     document.getElementById("chatPage").style.display = "none";
     chatActive = false;
-    window.speechSynthesis?.cancel();
 }
 function showChatPage() {
     document.getElementById("welcomePage").style.display = "none";
@@ -103,38 +74,33 @@ function goToChat(mode) {
         emergency: "🚨 Emergency",
         research: "🔬 Research",
         lifestyle: "🌿 Lifestyle",
-        general: "💬 General"
+        general: "💬 General",
     };
     const placeholders = {
         emergency: "Describe your emergency situation...",
-        research: "Ask about AI in healthcare, diagnostics, telemedicine...",
+        research: "Ask about diseases, treatments, AI in healthcare...",
         lifestyle: "Ask about diet, sleep, exercise, wellness routines...",
-        general: "Ask any health or medical question..."
+        general: "Ask any health or medical question...",
     };
     const label = document.getElementById("chatModeLabel");
-    if (label) label.textContent = labels[mode] || "💬 General";
-    document.getElementById("msgInput").placeholder = placeholders[mode] || "Ask about health...";
-    document.getElementById("msgInput").focus();
+    if (label) label.textContent = labels[mode] || labels.general;
+    const input = document.getElementById("msgInput");
+    input.placeholder = placeholders[mode] || "Ask about health...";
+    input.focus();
     closeSidebar();
-}
-
-function setInput(text) {
-    showChatPage();
-    document.getElementById("msgInput").value = text;
-    document.getElementById("msgInput").focus();
 }
 
 function newChat() {
     document.getElementById("messages").innerHTML = "";
+    guestHistory = [];
     showWelcome();
     closeSidebar();
 }
 
-// ── Clear Buttons ───────────────────────────────────
 function clearChat() {
     if (!confirm("Clear current chat messages?")) return;
     document.getElementById("messages").innerHTML = "";
-    window.speechSynthesis?.cancel();
+    guestHistory = [];
     showToast("Chat cleared 🗑");
 }
 
@@ -145,7 +111,7 @@ async function clearAllHistory() {
     }
     if (!confirm("Clear all saved chat history? This cannot be undone.")) return;
     try {
-        const res = await fetch(`${API}/api/clear?token=${token}`, { method: "POST" });
+        const res = await fetch(`${API}/api/clear?token=${encodeURIComponent(token)}`, { method: "POST" });
         const data = await res.json();
         if (data.status === "ok") {
             document.getElementById("historyList").innerHTML = "";
@@ -162,50 +128,44 @@ async function sendMessage() {
     const msg = input.value.trim();
     if (!msg && !attachedFile) return;
     const fileToSend = attachedFile;
-    const fileDataToRender = attachedFileData ? { ...attachedFileData } : null;
     input.value = "";
     input.style.height = "auto";
     if (!chatActive) showChatPage();
 
-    // Add message with attachment if present
-    const messageAttachments = fileToSend && fileDataToRender ? [fileDataToRender] : [];
-    addMessage(msg, "user", "", messageAttachments);
-
-    // Clear attachment preview
+    addMessage(msg, "user", "", fileToSend ? [fileToSend] : []);
     removeAttachment();
-
     showTyping();
+
+    const history = token ? [] : guestHistory.slice(-GUEST_HISTORY_TURNS);
     try {
         let res;
         if (fileToSend) {
             const formData = new FormData();
-            formData.append('file', fileToSend);
-            formData.append('message', msg);
-            formData.append('token', token || '');
-            res = await fetch(`${API}/api/chat-upload`, { method: 'POST', body: formData });
-            showToast('File attached and sent');
+            formData.append("file", fileToSend);
+            formData.append("message", msg);
+            formData.append("token", token || "");
+            formData.append("history", JSON.stringify(history));
+            res = await fetch(`${API}/api/chat-upload`, { method: "POST", body: formData });
         } else {
             res = await fetch(`${API}/api/chat`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ message: msg, token: token })
+                body: JSON.stringify({ message: msg, token, history }),
             });
         }
-        const rawText = await res.text();
-        let data = null;
-        try {
-            data = rawText ? JSON.parse(rawText) : null;
-        } catch {
-            data = null;
-        }
+        const data = await res.json().catch(() => null);
         hideTyping();
         if (res.ok && data && data.status === "ok") {
-            const historySeed = msg || (fileDataToRender ? `Analyze ${fileDataToRender.name}` : "Uploaded file");
+            const userText = msg || `Analyze ${fileToSend.name}`;
             addMessage(data.response, "ai", data.intent);
-            addHistoryItem(historySeed, data.response, data.intent);
+            addHistoryItem(userText, data.response, data.intent);
+            if (!token) {
+                guestHistory.push({ message: userText, response: data.response, intent: data.intent });
+                guestHistory = guestHistory.slice(-GUEST_HISTORY_TURNS);
+            }
         } else {
-            const detail = data?.detail || data?.response || rawText || "Sorry something went wrong. Please try again.";
-            addMessage(detail, "ai", "general");
+            const detail = data?.detail || data?.response || "Sorry, something went wrong. Please try again.";
+            addMessage(typeof detail === "string" ? detail : "Invalid request.", "ai", "general");
         }
     } catch (e) {
         hideTyping();
@@ -213,193 +173,196 @@ async function sendMessage() {
     }
 }
 
+// ── Attachments ─────────────────────────────────────
+const VALID_EXTS = [".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".docx", ".txt"];
+
 function handleAttachClick() {
-    document.getElementById('chatFileInput').click();
+    document.getElementById("chatFileInput").click();
 }
 
 function getFileIcon(file) {
-    const type = file.type;
-    const ext = file.name.split('.').pop().toLowerCase();
-    if (type.startsWith('image/')) return '🖼️';
-    if (ext === 'pdf') return '📄';
-    if (['doc', 'docx'].includes(ext)) return '📝';
-    if (ext === 'txt') return '📃';
-    return '📎';
+    const ext = file.name.split(".").pop().toLowerCase();
+    if ((file.type || "").startsWith("image/")) return "🖼️";
+    if (ext === "pdf") return "📄";
+    if (["doc", "docx"].includes(ext)) return "📝";
+    if (ext === "txt") return "📃";
+    return "📎";
 }
 
 function formatFileSize(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function fileCardHtml(file, cls) {
+    return `
+        <div class="${cls}-icon">${getFileIcon(file)}</div>
+        <div class="${cls}-info">
+            <div class="${cls}-name">${escapeHtml(file.name)}</div>
+            <div class="${cls}-meta">${formatFileSize(file.size)}</div>
+        </div>`;
 }
 
 function renderAttachmentPreview() {
-    const existing = document.getElementById('attachmentPreview');
-    if (existing) existing.remove();
+    document.getElementById("attachmentPreview")?.remove();
     if (!attachedFile) return;
-
-    const previewDiv = document.createElement('div');
-    previewDiv.id = 'attachmentPreview';
-    previewDiv.className = 'attachment-preview';
-    
-    previewDiv.innerHTML = `
-        <div class="attachment-icon">${getFileIcon(attachedFile)}</div>
-        <div class="attachment-info">
-            <div class="attachment-name">${attachedFile.name}</div>
-            <div class="attachment-meta">${formatFileSize(attachedFile.size)}</div>
-        </div>
-        <button class="attachment-remove" onclick="removeAttachment()" title="Remove file">✕</button>
-    `;
-
-    const inputArea = document.querySelector('.input-area');
-    if (inputArea) {
-        inputArea.insertBefore(previewDiv, inputArea.firstChild);
-    }
+    const preview = document.createElement("div");
+    preview.id = "attachmentPreview";
+    preview.className = "attachment-preview";
+    preview.innerHTML = fileCardHtml(attachedFile, "attachment") +
+        `<button class="attachment-remove" onclick="removeAttachment()" title="Remove file">✕</button>`;
+    const inputArea = document.querySelector(".input-area");
+    if (inputArea) inputArea.insertBefore(preview, inputArea.firstChild);
 }
 
 function removeAttachment() {
     attachedFile = null;
-    attachedFileData = null;
-    const preview = document.getElementById('attachmentPreview');
-    if (preview) preview.remove();
-    const input = document.getElementById('chatFileInput');
-    if (input) input.value = '';
+    document.getElementById("attachmentPreview")?.remove();
+    const input = document.getElementById("chatFileInput");
+    if (input) input.value = "";
 }
 
 function handleAttachSelect(e) {
     const file = e.target.files[0];
     if (!file) return;
-    
-    const validTypes = [
-        'application/pdf',
-        'image/jpeg', 'image/png', 'image/bmp', 'image/tiff',
-        'application/msword',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'text/plain'
-    ];
-    const validExts = ['.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.doc', '.docx', '.txt'];
-    const ext = '.' + file.name.split('.').pop().toLowerCase();
-    
-    const normalizedType = (file.type || '').toLowerCase().trim();
-    const isTypeValid = validTypes.includes(normalizedType);
-    const isExtValid = validExts.includes(ext);
-    
-    if (!isTypeValid && !isExtValid) { 
-        showToast('Invalid file type'); 
-        return; 
+    const ext = "." + file.name.split(".").pop().toLowerCase();
+    if (!VALID_EXTS.includes(ext)) {
+        showToast("Unsupported file. Use PDF, image, DOCX or TXT.");
+        return;
     }
-    if (file.size > 10*1024*1024) { 
-        showToast('File too large'); 
-        return; 
+    if (file.size > 10 * 1024 * 1024) {
+        showToast("File too large (max 10 MB)");
+        return;
     }
-    
     attachedFile = file;
-    attachedFileData = {
-        name: file.name,
-        size: file.size,
-        type: normalizedType
-    };
-    
     renderAttachmentPreview();
     showToast(`Attached: ${file.name}`);
+}
+
+// ── Message rendering ───────────────────────────────
+function escapeHtml(text) {
+    return String(text ?? "")
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function formatInline(text) {
+    // `text` is already HTML-escaped; only http(s) links are turned into anchors.
+    return text
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+            '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+/** Minimal, safe Markdown renderer for assistant replies (input is escaped first). */
+function formatText(raw) {
+    const lines = escapeHtml(raw).split("\n");
+    const html = [];
+    let list = null;
+    const closeList = () => { if (list) { html.push(`</${list}>`); list = null; } };
+
+    let table = null;
+    const closeTable = () => {
+        if (!table) return;
+        const [head, ...body] = table;
+        const cells = (row, tag) => row.map(c => `<${tag}>${formatInline(c)}</${tag}>`).join("");
+        html.push(`<div class="md-table"><table><thead><tr>${cells(head, "th")}</tr></thead><tbody>` +
+            body.map(r => `<tr>${cells(r, "td")}</tr>`).join("") + "</tbody></table></div>");
+        table = null;
+    };
+
+    for (const line of lines) {
+        let m;
+        if (/^\s*\|.*\|\s*$/.test(line)) {
+            closeList();
+            if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue; // header separator row
+            const row = line.trim().slice(1, -1).split("|").map(c => c.trim());
+            (table = table || []).push(row);
+            continue;
+        }
+        closeTable();
+        if ((m = line.match(/^\s*#{1,6}\s+(.*)$/))) {
+            closeList();
+            html.push(`<div class="md-h">${formatInline(m[1])}</div>`);
+        } else if ((m = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/))) {
+            const type = /^\s*\d+\./.test(line) ? "ol" : "ul";
+            if (list !== type) { closeList(); html.push(`<${type}>`); list = type; }
+            html.push(`<li>${formatInline(m[1])}</li>`);
+        } else if (/^\s*&gt;\s?/.test(line)) {
+            closeList();
+            html.push(`<blockquote>${formatInline(line.replace(/^\s*&gt;\s?/, ""))}</blockquote>`);
+        } else if (!line.trim()) {
+            closeList();
+            html.push("<br>");
+        } else {
+            closeList();
+            html.push(`<div>${formatInline(line)}</div>`);
+        }
+    }
+    closeList();
+    closeTable();
+    return html.join("");
 }
 
 function addMessage(text, role, intent = "", attachments = []) {
     const msgs = document.getElementById("messages");
     const wrap = document.createElement("div");
     wrap.className = `msg ${role}`;
-    const av = role === "user" ? username[0].toUpperCase() : "🏥";
-    
-    // Normalize intent
+    const avatar = role === "user" ? escapeHtml(username[0].toUpperCase()) : "🏥";
+
     const cleanIntent = (intent || "").toLowerCase().trim();
     const config = INTENT_MAP[cleanIntent];
-    
-    let badgeHtml = "";
-    if (role === "ai" && cleanIntent) {
-        const icon = config ? config.icon : "💬";
-        const label = config ? config.label : cleanIntent.charAt(0).toUpperCase() + cleanIntent.slice(1);
-        badgeHtml = `<div class="msg-badge ${cleanIntent}">${icon} ${label}</div>`;
-    }
-    
-    // Render attachments
-    let attachmentsHtml = "";
-    if (attachments && attachments.length > 0 && role === "user") {
-        attachments.forEach(att => {
-            const ext = att.name.split('.').pop().toLowerCase();
-            let fileIcon = "📎";
-            if (att.type && att.type.startsWith('image/')) fileIcon = "🖼️";
-            else if (ext === 'pdf') fileIcon = "📄";
-            else if (['doc', 'docx'].includes(ext)) fileIcon = "📝";
-            else if (ext === 'txt') fileIcon = "📃";
-            
-            attachmentsHtml += `
-                <div class="msg-file-card">
-                    <div class="msg-file-icon">${fileIcon}</div>
-                    <div class="msg-file-info">
-                        <div class="msg-file-name">${att.name}</div>
-                        <div class="msg-file-meta">${formatFileSize(att.size)}</div>
-                    </div>
-                </div>
-            `;
-        });
-    }
-    
-    const bc = config ? cleanIntent : "";
+    const badgeHtml = role === "ai" && config
+        ? `<div class="msg-badge ${cleanIntent}">${config.icon} ${config.label}</div>` : "";
+
+    let bubble = attachments
+        .map(file => `<div class="msg-file-card">${fileCardHtml(file, "msg-file")}</div>`)
+        .join("");
+    if (text) bubble += `<div class="msg-text">${formatText(text)}</div>`;
+
     const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    
-    let bubbleContent = attachmentsHtml;
-    if (text) {
-        bubbleContent += `<div class="msg-text">${formatText(text)}</div>`;
-    }
-    
     wrap.innerHTML = `
-        <div class="msg-avatar">${av}</div>
+        <div class="msg-avatar">${avatar}</div>
         <div class="msg-body">
             ${badgeHtml}
-            <div class="msg-bubble ${bc}">${bubbleContent}</div>
+            <div class="msg-bubble ${config ? cleanIntent : ""}">${bubble}</div>
             <div class="msg-time">${time}</div>
         </div>`;
     msgs.appendChild(wrap);
     msgs.scrollTop = msgs.scrollHeight;
 }
 
-function formatText(t) {
-    return t
-        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-        .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-        .replace(/\*(.*?)\*/g, "<em>$1</em>")
-        .replace(/\n/g, "<br>");
-}
-
 function showTyping() {
     const msgs = document.getElementById("messages");
     const d = document.createElement("div");
-    d.className = "msg ai"; d.id = "typingIndicator";
+    d.className = "msg ai";
+    d.id = "typingIndicator";
     d.innerHTML = `
         <div class="msg-avatar">🏥</div>
         <div class="msg-body">
-            <div class="typing-bubble">
-                <span></span><span></span><span></span>
-            </div>
+            <div class="typing-bubble"><span></span><span></span><span></span></div>
         </div>`;
     msgs.appendChild(d);
     msgs.scrollTop = msgs.scrollHeight;
 }
 function hideTyping() { document.getElementById("typingIndicator")?.remove(); }
 
-// ── History ─────────────────────────────────────────
-function addHistoryItem(message, response, intent) {
-    const list = document.getElementById("historyList");
+// ── History sidebar ─────────────────────────────────
+function historyItem(message, response, intent) {
     const item = document.createElement("div");
     item.className = "history-item";
-    
-    const cleanIntent = (intent || "").toLowerCase().trim();
-    const config = INTENT_MAP[cleanIntent];
-    const icon = config ? config.icon : "💬";
-    
+    const icon = INTENT_MAP[(intent || "").toLowerCase()]?.icon || "💬";
     item.textContent = `${icon} ${message.substring(0, 32)}${message.length > 32 ? "..." : ""}`;
     item.onclick = () => loadConversation(message, response, intent);
-    list.insertBefore(item, list.firstChild);
+    return item;
+}
+
+function addHistoryItem(message, response, intent) {
+    const list = document.getElementById("historyList");
+    list.insertBefore(historyItem(message, response, intent), list.firstChild);
 }
 
 function loadConversation(message, response, intent) {
@@ -413,159 +376,24 @@ function loadConversation(message, response, intent) {
 async function loadSidebarHistory() {
     if (!token) return;
     try {
-        const res = await fetch(`${API}/api/history?token=${token}`);
+        const res = await fetch(`${API}/api/history?token=${encodeURIComponent(token)}`);
+        if (res.status === 401) {
+            // Token expired or server secret changed: log out quietly.
+            logout();
+            return;
+        }
         const data = await res.json();
         if (data.status === "ok" && data.history) {
             const list = document.getElementById("historyList");
             list.innerHTML = "";
-            
-            [...data.history].reverse().forEach(h => {
-                const item = document.createElement("div");
-                item.className = "history-item";
-                
-                const cleanIntent = (h.intent || "").toLowerCase().trim();
-                const config = INTENT_MAP[cleanIntent];
-                const icon = config ? config.icon : "💬";
-                
-                item.textContent = `${icon} ${h.message.substring(0, 32)}${h.message.length > 32 ? "..." : ""}`;
-                item.onclick = () => loadConversation(h.message, h.response, h.intent);
-                list.appendChild(item);
-            });
+            [...data.history].reverse().forEach(h => list.appendChild(historyItem(h.message, h.response, h.intent)));
         }
-    } catch (e) { console.log("History load error:", e) }
-}
-
-// ── Voice Input ─────────────────────────────────────
-function setupVoice() {
-    if ("webkitSpeechRecognition" in window || "SpeechRecognition" in window) {
-        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-        recognition = new SR();
-        recognition.lang = "en-US";
-        recognition.onresult = e => {
-            document.getElementById("msgInput").value = e.results[0][0].transcript;
-            stopRecording();
-            showToast("Voice captured! Press Enter to send.");
-        };
-        recognition.onerror = recognition.onend = () => stopRecording();
+    } catch (e) {
+        console.log("History load error:", e);
     }
 }
 
-function toggleVoice() {
-    if (!recognition) { showToast("Voice input needs Chrome browser!"); return; }
-    isRecording ? stopRecording() : startRecording();
-}
-
-function startRecording() {
-    isRecording = true;
-    recognition.start();
-    const b = document.getElementById("voiceBtn");
-    b.classList.add("recording");
-    b.textContent = "⏹";
-    showToast("🎤 Listening... speak now");
-}
-
-function stopRecording() {
-    isRecording = false;
-    if (recognition) recognition.stop();
-    const b = document.getElementById("voiceBtn");
-    b.classList.remove("recording");
-    b.textContent = "🎤";
-}
-
-// ── Voice Output ────────────────────────────────────
-// ═══════════════════════════════════════════════
-// FIXED VOICE — Reads FULL answer without cutoff
-// Splits long text into chunks for browser limit
-// ═══════════════════════════════════════════════
-function speak(text) {
-    // Stop any current speech first
-    window.speechSynthesis.cancel();
-
-    // IF MUTED -> DO NOT START SPEAKING
-    if (!voiceEnabled) return;
-
-    // Clean text — remove markdown symbols
-    let cleanText = text
-        .replace(/\*\*(.*?)\*\*/g, '$1')   // remove **bold**
-        .replace(/\*(.*?)\*/g, '$1')        // remove *italic*
-        .replace(/#{1,6}\s/g, '')           // remove ### headers
-        .replace(/`{1,3}[^`]*`{1,3}/g, '') // remove `code`
-        .replace(/[•▸\-]\s/g, '. ')        // bullets to pause
-        .replace(/\n\n/g, '. ')             // double newline to pause
-        .replace(/\n/g, ' ')                // single newline to space
-        .replace(/⚕️|⚠️|🚨|✅|📌|👋|🔬|🌿|💡/g, '') // remove emojis
-        .replace(/\s+/g, ' ')               // clean extra spaces
-        .trim();
-
-    // Split into sentences (browser limit fix!)
-    // Browser cuts off after ~200 chars in one utterance
-    const sentences = cleanText.match(/[^\.!\?]+[\.!\?]+/g) || [cleanText];
-
-    let index = 0;
-
-    function speakNext() {
-        // IF USER MUTED WHILE SPEAKING -> STOP IMMEDIATELY
-        if (!voiceEnabled) {
-            window.speechSynthesis.cancel();
-            return;
-        }
-
-        if (index >= sentences.length) return;
-
-        const chunk = sentences[index].trim();
-        if (!chunk) {
-            index++;
-            speakNext();
-            return;
-        }
-
-        const utterance = new SpeechSynthesisUtterance(chunk);
-
-        // Voice settings
-        utterance.rate = 0.95;  // slightly slower = clearer
-        utterance.pitch = 1.0;
-        utterance.volume = 1.0;
-
-        // Set English voice if available
-        const voices = window.speechSynthesis.getVoices();
-        const englishVoice = voices.find(v =>
-            v.lang.startsWith('en') && !v.name.includes('Google')
-        ) || voices.find(v => v.lang.startsWith('en'));
-        if (englishVoice) utterance.voice = englishVoice;
-
-        // When this chunk ends → speak next chunk!
-        utterance.onend = function () {
-            index++;
-            speakNext();
-        };
-
-        // If error → skip and continue
-        utterance.onerror = function () {
-            index++;
-            speakNext();
-        };
-
-        window.speechSynthesis.speak(utterance);
-    }
-
-    // Chrome bug fix — resume if paused
-    window.speechSynthesis.resume();
-
-    // Start speaking!
-    setTimeout(speakNext, 50);
-}
-// ═══════════════════════════════════════════════
-// CHROME BUG FIX
-// Chrome pauses speech after 15 seconds
-// This keepAlive prevents that!
-// ═══════════════════════════════════════════════
-setInterval(function () {
-    if (window.speechSynthesis.speaking) {
-        window.speechSynthesis.resume();
-    }
-}, 10000);
-
-// ── Input Setup ─────────────────────────────────────
+// ── Input ───────────────────────────────────────────
 function setupInput() {
     const inp = document.getElementById("msgInput");
     inp.addEventListener("keydown", e => {
@@ -578,6 +406,7 @@ function setupInput() {
 }
 
 // ── Auth ────────────────────────────────────────────
+// showLogin / showReg / guestMode are defined inline in index.html.
 function handleAuthClick() { token ? confirmLogout() : showAuthModal(); }
 
 function showAuthModal() {
@@ -591,16 +420,6 @@ function closeModal() {
     document.getElementById("rg-err").textContent = "";
 }
 
-function showLogin() {
-    document.getElementById("loginView").style.display = "block";
-    document.getElementById("regView").style.display = "none";
-}
-
-function showReg() {
-    document.getElementById("loginView").style.display = "none";
-    document.getElementById("regView").style.display = "block";
-}
-
 async function doLogin() {
     const u = document.getElementById("li-user").value.trim();
     const p = document.getElementById("li-pass").value;
@@ -611,14 +430,14 @@ async function doLogin() {
         const res = await fetch(`${API}/api/login`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username: u, password: p })
+            body: JSON.stringify({ username: u, password: p }),
         });
         const data = await res.json();
         if (data.status === "ok") {
             token = data.token;
             username = data.username;
+            guestHistory = [];
             localStorage.setItem("hc_token", token);
-            localStorage.setItem("authToken", token);
             localStorage.setItem("hc_username", username);
             updateUI();
             closeModal();
@@ -638,13 +457,14 @@ async function doRegister() {
     const p = document.getElementById("rg-pass").value;
     const err = document.getElementById("rg-err");
     if (!u || !e || !p) { err.textContent = "Please fill all fields!"; return; }
+    if (u.length < 3) { err.textContent = "Username min 3 characters!"; return; }
     if (p.length < 6) { err.textContent = "Password min 6 characters!"; return; }
     err.textContent = "Creating account...";
     try {
         const res = await fetch(`${API}/api/register`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username: u, email: e, password: p })
+            body: JSON.stringify({ username: u, email: e, password: p }),
         });
         const data = await res.json();
         if (data.status === "ok") {
@@ -653,23 +473,26 @@ async function doRegister() {
             showLogin();
             showToast("Account created! Please login. ✅");
         } else {
-            err.textContent = data.detail || "Registration failed!";
+            err.textContent = typeof data.detail === "string" ? data.detail : "Registration failed!";
         }
     } catch {
         err.textContent = "Server connection error!";
     }
 }
 
+function logout() {
+    token = null;
+    username = "Guest";
+    localStorage.removeItem("hc_token");
+    localStorage.removeItem("authToken");
+    localStorage.removeItem("hc_username");
+    document.getElementById("historyList").innerHTML = "";
+    updateUI();
+}
+
 function confirmLogout() {
-    if (confirm("Are you sure you want to logout?")) {
-        token = null;
-        username = "Guest";
-        localStorage.removeItem("hc_token");
-        localStorage.removeItem("authToken");
-        localStorage.removeItem("hc_username");
-        document.getElementById("historyList").innerHTML = "";
-        updateUI();
-        newChat();
-        showToast("Logged out successfully!");
-    }
+    if (!confirm("Are you sure you want to logout?")) return;
+    logout();
+    newChat();
+    showToast("Logged out successfully!");
 }

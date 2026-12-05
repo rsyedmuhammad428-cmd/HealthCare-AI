@@ -1,61 +1,78 @@
-import sys
-import os
-from pathlib import Path
+"""LangGraph wiring: triage routes each message to exactly one specialist agent."""
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+from typing import TypedDict
 
-from langgraph.graph import StateGraph, END
-from langchain_core.messages import HumanMessage, AIMessage
-from healthcare.nodes import triage_node, researcher_node, lifestyle_node, general_node, router
-from typing import TypedDict, List, Annotated
-import operator
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.graph import END, StateGraph
 
-class HealthCareState(TypedDict):
-    messages: List
+from healthcare.nodes import (
+    emergency_node,
+    general_node,
+    lifestyle_node,
+    report_node,
+    research_node,
+    route,
+    triage_node,
+)
+
+AGENTS = {
+    "emergency": emergency_node,
+    "research": research_node,
+    "lifestyle": lifestyle_node,
+    "report": report_node,
+    "general": general_node,
+}
+
+
+class HealthCareState(TypedDict, total=False):
+    message: str          # the user's current message
+    history: list         # previous turns as LangChain messages
+    last_intent: str      # intent of the previous turn (for follow-ups)
+    report: dict          # uploaded report: {"filename", "text", "vitals", "note"}
     intent: str
     response: str
+
 
 def create_graph():
     graph = StateGraph(HealthCareState)
     graph.add_node("triage", triage_node)
-    graph.add_node("researcher", researcher_node)
-    graph.add_node("lifestyle", lifestyle_node)
-    graph.add_node("general", general_node)
+    for name, node in AGENTS.items():
+        graph.add_node(name, node)
+        graph.add_edge(name, END)
     graph.set_entry_point("triage")
-    graph.add_conditional_edges("triage", router, {
-        "end": END, "researcher": "researcher",
-        "lifestyle": "lifestyle", "general": "general"
-    })
-    graph.add_edge("researcher", END)
-    graph.add_edge("lifestyle", END)
-    graph.add_edge("general", END)
+    graph.add_conditional_edges("triage", route, {name: name for name in AGENTS})
     return graph.compile()
 
 
 APP_GRAPH = create_graph()
 
-def chat(message: str, history: list = []) -> str:
+
+def to_messages(history: list[dict] | None) -> list:
+    """Convert stored turns ({"message", "response"}) into alternating chat messages."""
+    messages = []
+    for turn in history or []:
+        user_text = (turn.get("message") or "").strip()
+        ai_text = (turn.get("response") or "").strip()
+        if user_text:
+            messages.append(HumanMessage(content=user_text))
+        if ai_text:
+            messages.append(AIMessage(content=ai_text))
+    return messages
+
+
+def chat(message: str, history: list[dict] | None = None, last_intent: str | None = None,
+         report: dict | None = None) -> dict:
+    """Run one turn. Returns {"response": str, "intent": str}."""
+    state = {"message": message, "history": to_messages(history), "last_intent": last_intent or ""}
+    if report:
+        state["report"] = report
     try:
-        # Convert DB history into alternating user/assistant messages.
-        messages = []
-        for h in history:
-            user_message = (h.get("message") or "").strip()
-            ai_message = (h.get("response") or "").strip()
-            if user_message:
-                messages.append(HumanMessage(content=user_message))
-            if ai_message:
-                messages.append(AIMessage(content=ai_message))
-        messages.append(HumanMessage(content=message))
-        
-        result = APP_GRAPH.invoke({
-            "messages": messages,
-            "intent": "",
-            "response": ""
-        })
-        return result.get("response", "Sorry I could not process your request.")
-    except Exception as e:
+        result = APP_GRAPH.invoke(state)
+        return {
+            "response": result.get("response") or "Sorry, I could not process that. Please try again.",
+            "intent": result.get("intent") or "general",
+        }
+    except Exception:
         import traceback
-        print("ERROR in chat function:", traceback.format_exc())
-        return f"I am having trouble. Please try again. ({str(e)[:100]})"
+        traceback.print_exc()
+        return {"response": "⚠️ Something went wrong while answering. Please try again.", "intent": "error"}
