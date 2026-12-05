@@ -1,81 +1,47 @@
----
-title: Healthcare AI Agent
-emoji: 🏥
-colorFrom: green
-colorTo: blue
-sdk: docker
-pinned: false
----
+# HealthCare AI Agent
 
-# Healthcare AI Agent
+An AI-powered healthcare assistant built with **FastAPI, LangChain, and LangGraph**. It helps users understand health-related questions, analyze medical reports, extract health information, and access reliable medical resources.
 
-An AI-powered healthcare assistant built with FastAPI, multi-agent routing, OCR report parsing, and Docker deployment.
+**Powered by RazaZaidi.AI**
 
-## Live Deployment
+![Python](https://img.shields.io/badge/Python-3.11-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-green)
+![LangChain](https://img.shields.io/badge/LangChain-AI-orange)
+![LangGraph](https://img.shields.io/badge/LangGraph-Agentic_AI-purple)
+![SQLite](https://img.shields.io/badge/Database-SQLite-blue)
 
-- Hugging Face Space (Live): https://huggingface.co/spaces/RazaZaidi/healthcare-ai-agent
-- GitHub Repository: https://github.com/rsyedmuhammad428-cmd/HealthCare_AI_Project
+## Live Demo
 
-## Key Features
+[Try HealthCare AI Agent](https://huggingface.co/spaces/RazaZaidi/healthcare-ai-agent)
 
-- Intelligent healthcare chat assistant
-- Multi-agent routing:
-  - General Assistant
-  - Research Agent
-  - Lifestyle Agent
-  - Emergency Guidance Agent
-- Medical report upload and parsing:
-  - PDF, image, DOCX, TXT support
-  - OCR with Tesseract
-  - Basic vitals extraction and analysis
-- User authentication and chat history
-- Dockerized deployment (local + cloud)
+## Features
 
-## Tech Stack
+- **AI Healthcare Assistant:** Answers general health-related questions.
+- **Multi-Agent Workflow:** Uses LangGraph to route requests to specialized AI nodes.
+- **Medical Report Analysis:** Extracts and explains information from uploaded reports.
+- **OCR Support:** Extracts text from medical images using Tesseract.
+- **Health Profile:** Stores user health information.
+- **Chat History:** Saves previous conversations.
+- **Web Research:** Retrieves information from sources such as WHO, CDC, NIH, and PubMed.
+- **Multiple LLM Providers:** Supports Groq, Google Gemini, and OpenRouter.
+- **Voice Input:** Supports browser-based speech recognition.
+- **Authentication:** User registration and login with JWT authentication.
 
-- Backend: FastAPI, Uvicorn
-- AI/Agent Framework: LangChain, LangGraph
-- OCR/Parsing: Tesseract, pdfplumber, Pillow
-- Database: SQLite
-- Containerization: Docker, Docker Compose
-- Hosting: Hugging Face Spaces (Docker SDK)
+## AI Architecture
 
-## Run Locally (Docker)
+The project uses **LangChain and LangGraph** to organize healthcare conversations into a multi-step workflow.
 
-```bash
-docker compose up -d
-```
-
-Local app URL:
-
-- http://127.0.0.1:7860/
-
-Health endpoint:
-
-- http://127.0.0.1:7860/api/health
-
-## Environment Variables
-
-Configure these in your `.env`:
-
-- `SECRET_KEY`
-- `GROQ_API_KEY`
-- `GROQ_MODEL` (optional; defaults to `openai/gpt-oss-20b`)
-- `GOOGLE_API_KEY`
-- `OPENROUTER_API_KEY`
-- `HOST` (default `0.0.0.0`)
-- `PORT` (default `7860` for Space deployment)
-- `DB_PATH`
-- `UPLOAD_DIR`
-
-## Deployment Notes
-
-- Hugging Face Docker Spaces require the app to listen on port `7860`.
-- Binary/runtime files (e.g., `uploads/`, large media, local DB snapshots) should not be pushed to Space git history.
-- Keep API keys in Space Secrets / environment settings, not in source code.
-
-## Project Status
-
-This project is fully deployed and running on Hugging Face Spaces:
-
-- https://huggingface.co/spaces/RazaZaidi/healthcare-ai-agent
+```mermaid
+flowchart TD
+    A[User Query] --> B[FastAPI Backend]
+    B --> C[Intent Detection]
+    C --> D{LangGraph Router}
+    D --> E[Triage Agent]
+    D --> F[Research Agent]
+    D --> G[Lifestyle Agent]
+    D --> H[General Agent]
+    E --> I[LLM Response]
+    F --> I
+    G --> I
+    H --> I
+    I --> J[Response to User]
